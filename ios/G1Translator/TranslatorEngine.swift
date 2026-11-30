@@ -28,7 +28,6 @@ final class DebugLog: ObservableObject {
 
     func add(_ s: String) {
         let line = String(format: "%6.1f ", Date().timeIntervalSince(t0)) + s
-        print("G1T " + line)
         logger.notice("\(line, privacy: .public)")
         if let data = (stamp.string(from: Date()) + " " + s + "\n").data(using: .utf8) { try? handle?.write(contentsOf: data) }
         lines.append(line)
@@ -445,7 +444,10 @@ final class TranslatorEngine: ObservableObject {
     /// Any recognised speech restarts the countdown to "the speaker has finished".
     /// (The countdown no longer depends on a sentence being translated – a mumble that the
     /// translator drops as noise used to stop the replies from ever appearing.)
+    private var lastActivityAt = Date.distantPast
+
     private func speechActivity() {
+        lastActivityAt = Date()
         guard running, !paused, !dictating, settings.replies else { return }
         if saying != nil { sayingActivity(); return }
         scheduleTurnEnd()
@@ -590,18 +592,22 @@ final class TranslatorEngine: ObservableObject {
         history.append("Me: \(said.text)")
         startNewTurn()
         var questions: [Reply] = []
-        if mode == "reply", let fu = followups, let idx = replies.firstIndex(of: said) {
+        // asked something themselves → the other person answers next, no questions to offer
+        let askedSomething = said.text.contains("?")
+        if mode == "reply", !askedSomething, let fu = followups, let idx = replies.firstIndex(of: said) {
             if let all = try? await fu.value, idx < all.count { questions = Array(all[idx].prefix(settings.replyCount)) }
         }
         followups = nil
-        if questions.isEmpty {
-            // the user knows what they said – just wait for the other person
-            replies = []; mode = "reply"
-            show(lang.t("listening"))
-        } else {
-            replies = questions; mode = "ask"
-            showReplies()
-        }
+        replies = []; mode = "reply"
+        show(lang.t("listening"))
+        guard !questions.isEmpty else { return }
+        // usually the other person goes on talking – offer questions only if it goes quiet
+        let since = Date()
+        try? await Task.sleep(for: .seconds(4))
+        guard running, !paused, lastActivityAt < since, turnOrig.isEmpty, replies.isEmpty, saying == nil else { return }
+        dlog("quiet after the answer → questions to ask")
+        replies = questions; mode = "ask"
+        showReplies()
     }
 
     /// All suggestions on one screen: "<sign> meaning: pronunciation" per line.

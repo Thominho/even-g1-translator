@@ -240,6 +240,9 @@ FOLLOWUP_SYS = (
     "2.–3. other sensible, friendly questions on the topic.\n"
     "Each max 5 words, simple vocabulary, with a pronunciation guide in {native} spelling "
     "conventions and the meaning in {native} (they must fit on a tiny display). Questions must be natural and make sense in this conversation.\n"
+    "Perspective: these are questions the USER asks the OTHER person – about them, their plans or the topic. "
+    "Never a question the other person would ask the user, never about what the user just said about "
+    "themselves (if the user says \"I'm tired\", do NOT suggest \"Why are you tired?\"). Don't repeat a question the user just asked.\n"
     "The \"meaning\" must sound like a native {native} speaker would naturally say the same thing in this situation – idiomatic and correct, never a word-for-word calque (e.g. Spanish \"¿Qué tal el día?\" is \"How's your day going?\", not \"How is the day?\"). Short (up to 5 words), no full stop at the end.\n"
     "Return ONLY JSON: {{\"followups\": [[{{\"text\": \"...\", \"pron\": \"...\", \"meaning\": \"...\"}}, "
     "...3 items], ...one list per reply, in the same order]}}")
