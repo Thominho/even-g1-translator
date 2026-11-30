@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject var settings: Settings
+    @EnvironmentObject var engine: TranslatorEngine
     @Environment(\.dismiss) private var dismiss
     private let locales = Settings.speechLocales
 
@@ -88,6 +89,16 @@ struct SettingsView: View {
 
                 Section(settings.t("Display")) {
                     Toggle(settings.t("Replies in boxes (more room)"), isOn: $settings.boxes)
+                    if settings.boxes {
+                        VStack(alignment: .leading) {
+                            Text("\(settings.t("Text size")): \(Int((settings.textScale * 100).rounded())) %")
+                            Slider(value: $settings.textScale, in: 0.8...1.5, step: 0.05)
+                        }
+                        Toggle(settings.t("Bold text"), isOn: $settings.boldText)
+                        Button(settings.t("Show a sample on the glasses")) { engine.showSample() }
+                        Text(settings.t("Blurry? Try also Display distance (Near / Mid / Far) and height in the Even Realities app – the glasses remember it."))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     VStack(alignment: .leading) {
                         Text(settings.t("Characters per line") + ": \(Int(settings.charsPerLine))")
                         Slider(value: $settings.charsPerLine, in: 28...46, step: 1)

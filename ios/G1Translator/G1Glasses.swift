@@ -113,7 +113,10 @@ final class G1Glasses: NSObject, ObservableObject {
         enqueue(.image(bmp, fallback: lastScreen))
     }
 
+    private var lastContent: Content?
+
     private func enqueue(_ content: Content) {
+        lastContent = content
         guard isConnected else { return }
         pending = content          // only the newest screen matters
         if sendQueue == nil {
@@ -317,7 +320,8 @@ final class G1Glasses: NSObject, ObservableObject {
             }
             startHeartbeat()
             if wantMic { setMic(true) }
-            if !lastScreen.isEmpty { show(lastScreen) }
+            imageOnScreen = false
+            if let last = lastContent { enqueue(last) } else if !lastScreen.isEmpty { show(lastScreen) }
         }
     }
 }

@@ -113,6 +113,16 @@ enum G1Image {
     static let width = 576, height = 136
     static let address: [UInt8] = [0x00, 0x1C, 0x00, 0x00]   // where the glasses store the picture
 
+    /// User settings: text size and bold text (thin strokes can look blurry on the lenses).
+    nonisolated(unsafe) static var textScale: CGFloat = 1.0
+    nonisolated(unsafe) static var boldText = true
+
+    static func glassFont(_ size: CGFloat, _ weight: UIFont.Weight) -> UIFont {
+        var w = weight
+        if boldText { w = weight == .bold ? .heavy : (weight == .medium ? .bold : weight) }
+        return UIFont.systemFont(ofSize: (size * textScale).rounded(), weight: w)
+    }
+
     struct Box {
         var title: String      // e.g. "+ Rád, končím v pět"
         var body: String       // pronunciation
@@ -131,9 +141,9 @@ enum G1Image {
             UIColor.black.setFill()
             cg.fill(CGRect(origin: .zero, size: size))
 
-            let headFont = UIFont.systemFont(ofSize: 17, weight: .medium)
-            let titleFont = UIFont.systemFont(ofSize: 17, weight: .bold)
-            let bodyFont = UIFont.systemFont(ofSize: 17, weight: .medium)
+            let headFont = glassFont(17, .medium)
+            let titleFont = glassFont(17, .bold)
+            let bodyFont = glassFont(17, .medium)
             var top: CGFloat = 0
             if !header.isEmpty {
                 // what they said (up to 2 lines), then a line
@@ -179,7 +189,7 @@ enum G1Image {
     /// on the right. Fits the space: fewer header lines first, then a smaller font.
     static func table(header: String, rows: [Row]) -> (bmp: Data, preview: UIImage) {
         let size = CGSize(width: width, height: height)
-        let leftW: CGFloat = 178, gutter: CGFloat = 8
+        let leftW: CGFloat = (178 * min(textScale, 1.25)).rounded(), gutter: CGFloat = 8
         let rightW = size.width - leftW - gutter - 4
 
         func lines(_ s: String, _ font: UIFont, _ w: CGFloat) -> Int {
@@ -190,8 +200,8 @@ enum G1Image {
         // choose font size and header lines so that everything fits
         var plan: (fontSize: CGFloat, headerLines: Int, rowLines: [Int])?
         search: for fontSize in [CGFloat(17), 16, 15, 14] {
-            let f = UIFont.systemFont(ofSize: fontSize, weight: .medium)
-            let fb = UIFont.systemFont(ofSize: fontSize, weight: .bold)
+            let f = glassFont(fontSize, .medium)
+            let fb = glassFont(fontSize, .bold)
             let rowLines = rows.map { max(min(lines($0.left, fb, leftW), 2), lines($0.right, f, rightW)) }
             let rowsH = rowLines.reduce(0) { $0 + CGFloat($1) * f.lineHeight + 5 }
             let maxHeader = header.isEmpty ? 0 : min(2, lines(header, f, size.width - 8))
@@ -202,8 +212,8 @@ enum G1Image {
             }
         }
         let p = plan ?? (14, header.isEmpty ? 0 : 1, rows.map { _ in 2 })
-        let font = UIFont.systemFont(ofSize: p.fontSize, weight: .medium)
-        let bold = UIFont.systemFont(ofSize: p.fontSize, weight: .bold)
+        let font = glassFont(p.fontSize, .medium)
+        let bold = glassFont(p.fontSize, .bold)
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -234,6 +244,63 @@ enum G1Image {
         return (bmp(from: image), image)
     }
 
+    /// Any text as a picture – a bigger area than the 5 text lines; when it's too long, the newest
+    /// words (the end) are kept. A first line in [BRACKETS] or ending with ":" is drawn as a small label.
+    static func text(_ body: String) -> (bmp: Data, preview: UIImage) {
+        let size = CGSize(width: width, height: height)
+        var label = ""
+        var main = body
+        if let nl = body.firstIndex(of: "\n") {
+            let first = String(body[..<nl])
+            if (first.hasPrefix("[") && first.hasSuffix("]")) || (first.hasSuffix(":") && first.count < 30) {
+                label = first
+                main = String(body[body.index(after: nl)...])
+            }
+        }
+        let labelFont = glassFont(15, .bold)
+        let top: CGFloat = label.isEmpty ? 0 : labelFont.lineHeight + 3
+        let avail = CGSize(width: size.width - 8, height: size.height - top)
+
+        func textHeight(_ s: String, _ f: UIFont) -> CGFloat {
+            NSAttributedString(string: s, attributes: [.font: f])
+                .boundingRect(with: CGSize(width: avail.width, height: .greatestFiniteMagnitude),
+                              options: [.usesLineFragmentOrigin], context: nil).height
+        }
+        // biggest font that shows it all; otherwise keep the end of the text
+        var font = glassFont(18, .medium)
+        var shown = main
+        for s in [CGFloat(21), 19, 18] {
+            let f = glassFont(s, .medium)
+            if textHeight(main, f) <= avail.height { font = f; break }
+        }
+        if textHeight(shown, font) > avail.height {
+            let words = main.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+            var lo = 0, hi = words.count - 1                  // smallest number of dropped words that fits
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if textHeight("…" + words[mid...].joined(separator: " "), font) <= avail.height { hi = mid } else { lo = mid + 1 }
+            }
+            shown = "…" + words[lo...].joined(separator: " ")
+        }
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let cg = ctx.cgContext
+            cg.setAllowsAntialiasing(false); cg.setShouldAntialias(false)
+            cg.setAllowsFontSmoothing(false); cg.setShouldSmoothFonts(false)
+            UIColor.black.setFill()
+            cg.fill(CGRect(origin: .zero, size: size))
+            UIColor.white.setStroke()
+            if !label.isEmpty {
+                draw(label, font: labelFont, color: .white, in: CGRect(x: 4, y: 0, width: avail.width, height: labelFont.lineHeight), maxLines: 1)
+            }
+            draw(shown, font: font, color: .white, in: CGRect(x: 4, y: top, width: avail.width, height: avail.height), maxLines: 0)
+        }
+        return (bmp(from: image), image)
+    }
+
     /// The reply the user is saying, big – so the whole sentence can be read while speaking.
     static func saying(meaning: String, say: String) -> (bmp: Data, preview: UIImage) {
         let size = CGSize(width: width, height: height)
@@ -247,12 +314,12 @@ enum G1Image {
             UIColor.black.setFill()
             cg.fill(CGRect(origin: .zero, size: size))
             UIColor.white.setStroke()
-            let small = UIFont.systemFont(ofSize: 17, weight: .medium)
+            let small = glassFont(17, .medium)
             draw(meaning, font: small, color: .white, in: CGRect(x: 4, y: 0, width: size.width - 8, height: small.lineHeight), maxLines: 1)
             hline(small.lineHeight + 1.5, 0, size.width)
-            var big = UIFont.systemFont(ofSize: 24, weight: .bold)
+            var big = glassFont(24, .bold)
             for s in [CGFloat(24), 22, 20, 18] {
-                big = UIFont.systemFont(ofSize: s, weight: .bold)
+                big = glassFont(s, .bold)
                 let h = NSAttributedString(string: say, attributes: [.font: big])
                     .boundingRect(with: CGSize(width: size.width - 8, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin], context: nil).height
                 if h <= size.height - small.lineHeight - 6 { break }

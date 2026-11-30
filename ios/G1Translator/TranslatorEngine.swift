@@ -192,12 +192,39 @@ final class TranslatorEngine: ObservableObject {
         followups?.cancel(); followups = nil
     }
 
+    private func applyStyle() {
+        G1Image.textScale = CGFloat(settings.textScale)
+        G1Image.boldText = settings.boldText
+    }
+
+    /// A sample screen so the user can tune text size / bold while wearing the glasses.
+    func showSample() {
+        guard glasses.isConnected else { return }
+        mode = "reply"
+        replies = [
+            Reply(kind: "yes", text: "Sí, claro", pron: lang.code == "cs" ? "sí, kláro" : "see, KLAH-ro", meaning: "+"),
+            Reply(kind: "no", text: "No, gracias", pron: lang.code == "cs" ? "no, grasjas" : "no, GRAH-syas", meaning: "-"),
+        ].map { Reply(kind: $0.kind, text: $0.text, pron: $0.pron, meaning: $0.text) }
+        lastTurnText = "Hola, ¿cómo estás? / Ahoj, jak se máš?"
+        showReplies()
+    }
+
     private func show(_ text: String) {
+        applyStyle()
         dlog("SHOW \(short(text, 60))")
-        saveTestScreen(text: text, image: nil)
-        screenImage = nil
         screen = G1Protocol.tail(text, width: settings.charsPerLine)
-        glasses.show(text)
+        if settings.boxes {
+            // everything as a picture: mixing text and pictures leaves text boxes over pictures
+            // and text sent right after a picture is sometimes dropped by the glasses
+            let (bmp, preview) = G1Image.text(text)
+            saveTestScreen(text: text, image: preview)
+            screenImage = preview
+            glasses.showImage(bmp, fallback: text)
+        } else {
+            saveTestScreen(text: text, image: nil)
+            screenImage = nil
+            glasses.show(screen)
+        }
     }
 
     // MARK: - Speech
@@ -327,7 +354,10 @@ final class TranslatorEngine: ObservableObject {
         guard running, !paused, !learningVoice, !dictating, text.count >= 4,
               drafts[text] == nil, !isOwnVoice(level) else { return }
         if saying != nil { sayingActivity(); return }                                     // still saying the reply
-        if let m = suggestionMatch(text), m.score >= 0.5 { return }                       // reading a suggestion
+        if let m = suggestionMatch(text), m.score >= 0.5 {                                // reading a suggestion
+            if m.score >= 0.6, text.count >= 6 { userStartedSaying(m.reply) }             // show it big right away
+            return
+        }
         let context = contextLines + pendingOrig.map { "They: \($0)" }
         let interp = interpreter, l = convLang, bg = background
         let started = Date()
@@ -584,6 +614,7 @@ final class TranslatorEngine: ObservableObject {
 
     /// Replies / questions: clear boxes in a picture (more room), or the text layout.
     private func showReplies(highlight: Reply? = nil) {
+        applyStyle()
         let signs = ["yes": "+", "no": "-", "question": "?", "other": "•", "ask": "?", "say": ">"]
         if let r = highlight {
             // the reply being said, big

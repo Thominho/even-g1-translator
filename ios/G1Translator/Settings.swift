@@ -18,6 +18,9 @@ final class Settings: ObservableObject {
     @Published var micMode: String { didSet { d.set(micMode, forKey: "micMode") } }   // auto | glasses | phone
     @Published var onlineRecognition: Bool { didSet { d.set(onlineRecognition, forKey: "onlineRecognition") } }
     @Published var apiKey: String { didSet { Keychain.save(apiKey, for: "apiKey") } }
+    /// Picture text size (1 = normal) and bold text – for sharpness on the lenses.
+    @Published var textScale: Double { didSet { d.set(textScale, forKey: "textScale") } }
+    @Published var boldText: Bool { didSet { d.set(boldText, forKey: "boldText") } }
     /// Replies as boxes in a picture (more room) instead of plain text lines.
     @Published var boxes: Bool { didSet { d.set(boxes, forKey: "boxes") } }
     /// Who the user is / where – context for translations and replies.
@@ -41,6 +44,8 @@ final class Settings: ObservableObject {
         apiKey = Keychain.load("apiKey") ?? ""
         aboutMe = d.string(forKey: "aboutMe") ?? ""
         boxes = d.object(forKey: "boxes") as? Bool ?? true
+        textScale = d.object(forKey: "textScale") as? Double ?? 1.0
+        boldText = d.object(forKey: "boldText") as? Bool ?? true
         ownVoiceLevel = d.object(forKey: "ownVoiceLevel") as? Double ?? 0
     }
 

@@ -150,7 +150,7 @@ struct ContentView: View {
             .toolbar {
                 Button { showSettings = true } label: { Image(systemName: "gearshape") }
             }
-            .sheet(isPresented: $showSettings) { SettingsView() }
+            .sheet(isPresented: $showSettings) { SettingsView().environmentObject(settings).environmentObject(engine) }
             .onAppear { if !settings.isConfigured { showSettings = true } }
         }
     }
