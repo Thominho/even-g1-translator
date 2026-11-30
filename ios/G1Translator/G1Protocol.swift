@@ -170,6 +170,108 @@ enum G1Image {
         return (bmp(from: image), image)
     }
 
+    struct Row {
+        var left: String       // "+ meaning"
+        var right: String      // pronunciation – always shown in full
+    }
+
+    /// What they said on top, then one row per reply: meaning on the left, the whole sentence to say
+    /// on the right. Fits the space: fewer header lines first, then a smaller font.
+    static func table(header: String, rows: [Row]) -> (bmp: Data, preview: UIImage) {
+        let size = CGSize(width: width, height: height)
+        let leftW: CGFloat = 178, gutter: CGFloat = 8
+        let rightW = size.width - leftW - gutter - 4
+
+        func lines(_ s: String, _ font: UIFont, _ w: CGFloat) -> Int {
+            let h = NSAttributedString(string: s, attributes: [.font: font])
+                .boundingRect(with: CGSize(width: w, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin], context: nil).height
+            return max(1, Int(ceil(h / font.lineHeight - 0.05)))
+        }
+        // choose font size and header lines so that everything fits
+        var plan: (fontSize: CGFloat, headerLines: Int, rowLines: [Int])?
+        search: for fontSize in [CGFloat(17), 16, 15, 14] {
+            let f = UIFont.systemFont(ofSize: fontSize, weight: .medium)
+            let fb = UIFont.systemFont(ofSize: fontSize, weight: .bold)
+            let rowLines = rows.map { max(min(lines($0.left, fb, leftW), 2), lines($0.right, f, rightW)) }
+            let rowsH = rowLines.reduce(0) { $0 + CGFloat($1) * f.lineHeight + 5 }
+            let maxHeader = header.isEmpty ? 0 : min(2, lines(header, f, size.width - 8))
+            for h in stride(from: maxHeader, through: header.isEmpty ? 0 : 1, by: -1) {
+                if CGFloat(h) * f.lineHeight + (h > 0 ? 4 : 0) + rowsH <= size.height {
+                    plan = (fontSize, h, rowLines); break search
+                }
+            }
+        }
+        let p = plan ?? (14, header.isEmpty ? 0 : 1, rows.map { _ in 2 })
+        let font = UIFont.systemFont(ofSize: p.fontSize, weight: .medium)
+        let bold = UIFont.systemFont(ofSize: p.fontSize, weight: .bold)
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let cg = ctx.cgContext
+            cg.setAllowsAntialiasing(false); cg.setShouldAntialias(false)
+            cg.setAllowsFontSmoothing(false); cg.setShouldSmoothFonts(false)
+            UIColor.black.setFill()
+            cg.fill(CGRect(origin: .zero, size: size))
+            UIColor.white.setStroke()
+            var y: CGFloat = 0
+            if p.headerLines > 0 {
+                draw(header, font: font, color: .white,
+                     in: CGRect(x: 4, y: 0, width: size.width - 8, height: CGFloat(p.headerLines) * font.lineHeight), maxLines: p.headerLines)
+                y = CGFloat(p.headerLines) * font.lineHeight + 1.5
+                hline(y, 0, size.width)
+                y += 2.5
+            }
+            for (i, row) in rows.enumerated() {
+                let h = CGFloat(p.rowLines[i]) * font.lineHeight
+                draw(row.left, font: bold, color: .white, in: CGRect(x: 4, y: y + 1, width: leftW, height: h), maxLines: 2)
+                draw(row.right, font: font, color: .white, in: CGRect(x: 4 + leftW + gutter, y: y + 1, width: rightW, height: h), maxLines: 0)
+                y += h + 5
+                if i < rows.count - 1 { hline(y - 2.5, 4, size.width - 4, dashed: true) }
+            }
+        }
+        return (bmp(from: image), image)
+    }
+
+    /// The reply the user is saying, big – so the whole sentence can be read while speaking.
+    static func saying(meaning: String, say: String) -> (bmp: Data, preview: UIImage) {
+        let size = CGSize(width: width, height: height)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let cg = ctx.cgContext
+            cg.setAllowsAntialiasing(false); cg.setShouldAntialias(false)
+            cg.setAllowsFontSmoothing(false); cg.setShouldSmoothFonts(false)
+            UIColor.black.setFill()
+            cg.fill(CGRect(origin: .zero, size: size))
+            UIColor.white.setStroke()
+            let small = UIFont.systemFont(ofSize: 17, weight: .medium)
+            draw(meaning, font: small, color: .white, in: CGRect(x: 4, y: 0, width: size.width - 8, height: small.lineHeight), maxLines: 1)
+            hline(small.lineHeight + 1.5, 0, size.width)
+            var big = UIFont.systemFont(ofSize: 24, weight: .bold)
+            for s in [CGFloat(24), 22, 20, 18] {
+                big = UIFont.systemFont(ofSize: s, weight: .bold)
+                let h = NSAttributedString(string: say, attributes: [.font: big])
+                    .boundingRect(with: CGSize(width: size.width - 8, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin], context: nil).height
+                if h <= size.height - small.lineHeight - 6 { break }
+            }
+            draw(say, font: big, color: .white,
+                 in: CGRect(x: 4, y: small.lineHeight + 5, width: size.width - 8, height: size.height - small.lineHeight - 5), maxLines: 0)
+        }
+        return (bmp(from: image), image)
+    }
+
+    private static func hline(_ y: CGFloat, _ x0: CGFloat, _ x1: CGFloat, dashed: Bool = false) {
+        let line = UIBezierPath()
+        line.move(to: CGPoint(x: x0, y: floor(y) + 0.5))
+        line.addLine(to: CGPoint(x: x1, y: floor(y) + 0.5))
+        line.lineWidth = 1
+        if dashed { line.setLineDash([1, 3], count: 2, phase: 0) }
+        line.stroke()
+    }
+
     @discardableResult
     private static func draw(_ s: String, font: UIFont, color: UIColor, in rect: CGRect, maxLines: Int) -> CGFloat {
         let style = NSMutableParagraphStyle()

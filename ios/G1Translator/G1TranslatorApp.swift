@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @main
 struct G1TranslatorApp: App {
@@ -72,6 +73,21 @@ struct ContentView: View {
                 }
 
                 DisclosureGroup("Log") {
+                    HStack {
+                        Button {
+                            UIPasteboard.general.string = log.recentText()
+                        } label: {
+                            Label("Copy log", systemImage: "doc.on.doc")
+                        }
+                        Spacer()
+                        Button {
+                            Task { await engine.runTestConversation() }
+                        } label: {
+                            Label("Test conversation", systemImage: "play.circle")
+                        }
+                        .disabled(engine.testing)
+                    }
+                    .font(.footnote)
                     ScrollViewReader { proxy in
                         ScrollView {
                             VStack(alignment: .leading, spacing: 1) {
