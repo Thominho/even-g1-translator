@@ -106,7 +106,10 @@ struct Interpreter {
     var llm: LLMClient
     var native: String          // English name, e.g. "Czech"
 
-    func translate(_ text: String, lang: String, context: [String], background: String = "") async throws -> String? {
+    /// Returns the translation, nil for noise, "#1"…"#3" when it's the user reading a suggestion,
+    /// "=" when it's the user speaking their own language (misheard as the conversation language).
+    func translate(_ text: String, lang: String, context: [String], background: String = "",
+                   suggestions: [String] = []) async throws -> String? {
         let system = """
         You translate live speech into \(native) for subtitles in smart glasses. Return ONLY the \
         \(native) translation – natural, concise, no quotes, no comments.
@@ -115,10 +118,19 @@ struct Interpreter {
         earlier sentences to work out what the person really means (topic, names, places, numbers, \
         regional words and slang) and translate that meaning. If it is clearly not \(lang) speech \
         or is meaningless noise, return exactly: -
+        The user wearing the glasses is a \(native) speaker who doesn't speak \(lang). Their own words \
+        are picked up too: if the text is most likely the user reading aloud one of the suggested \
+        sentences listed below (even partly, with a strong accent, or badly garbled by the speech \
+        recognition), return exactly #1, #2 or #3. If it is most likely \(native) speech misheard \
+        as \(lang), return exactly: =
         """
         var user = background.isEmpty ? "" : "Background:\n\(background)\n\n"
         if !context.isEmpty {
             user += "Earlier sentences (context only, do not translate):\n" + context.suffix(8).joined(separator: "\n") + "\n\n"
+        }
+        if !suggestions.isEmpty {
+            user += "Suggestions on the user's screen right now:\n"
+                + suggestions.prefix(3).enumerated().map { "#\($0.offset + 1) \($0.element)" }.joined(separator: "\n") + "\n\n"
         }
         user += "Language: \(lang)\nTranslate into \(native):\n\(text)"
         let out = try await llm.chat(system: system, user: user, maxTokens: 300)
@@ -146,6 +158,9 @@ struct Interpreter {
         - Use what is known about the user (background); where a detail is unknown (a time, a place), \
           pick a plausible one.
         - Max 8 words each, simple words, natural word order – how people really talk.
+        - Sound like a friendly person, not a textbook or a phrasebook: casual everyday words, warm \
+          and relaxed; match the other person's tone, and address them the way they address the user \
+          (e.g. tú/usted). No stiff formulas.
         For each add a pronunciation guide written with \(native) spelling conventions, so a \(native) \
         speaker reading it naturally sounds right, and its meaning in \(native).
         The "meaning" must sound like a native \(native) speaker would naturally say the same thing in \

@@ -321,7 +321,8 @@ final class TranslatorEngine: ObservableObject {
         let interp = interpreter, l = convLang, bg = background
         let started = Date()
         if draft != nil { dlog("draft reused") }
-        let job = draft ?? Task { try await interp.translate(text, lang: l, context: context, background: bg) }
+        let shown = replies.map(\.text)
+        let job = draft ?? Task { try await interp.translate(text, lang: l, context: context, background: bg, suggestions: shown) }
         let previous = translateChain
         translateChain = Task {
             await previous?.value
@@ -330,6 +331,13 @@ final class TranslatorEngine: ObservableObject {
     }
 
     private var contextLines: [String] { Array(history.suffix(8)) }
+
+    /// "#2" → 2
+    static func suggestionNumber(_ s: String) -> Int? {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.count <= 3, t.hasPrefix("#"), let n = Int(t.dropFirst()), (1...3).contains(n) else { return nil }
+        return n
+    }
 
     /// Is the user reading (the start or the rest of) one of the suggestions?
     private func suggestionMatch(_ text: String, in candidates: [Reply]? = nil) -> (reply: Reply, score: Double)? {
@@ -366,10 +374,17 @@ final class TranslatorEngine: ObservableObject {
         let context = contextLines + pendingOrig.map { "They: \($0)" }
         let interp = interpreter, l = convLang, bg = background
         let started = Date()
-        let job = Task { try await interp.translate(text, lang: l, context: context, background: bg) }
+        let shown = replies.map(\.text)
+        let job = Task { try await interp.translate(text, lang: l, context: context, background: bg, suggestions: shown) }
         drafts[text] = job
         Task {
             guard let tr = try? await job.value else { return }   // nil = noise
+            if let n = Self.suggestionNumber(tr), n <= self.replies.count, self.saying == nil {
+                dlog("DRAFT says: the user is reading #\(n)")
+                self.userStartedSaying(self.replies[n - 1])
+                return
+            }
+            if tr == "=" { return }
             // not shown (a calmer picture – whole sentences only), but ready when the sentence ends,
             // and the replies start being prepared
             guard self.drafts[text] != nil, self.pendingOrig.isEmpty else { return }
@@ -399,6 +414,13 @@ final class TranslatorEngine: ObservableObject {
         }
         dlog(String(format: "TR %.1fs ", Date().timeIntervalSince(started)) + short(translated ?? "– (noise)"))
         guard let tr = translated else { return }      // noise / not the conversation language
+        if let n = Self.suggestionNumber(tr) {
+            // the AI recognised the user reading one of the suggestions (the local match missed it)
+            if saying == nil, n <= replies.count { dlog("TR says: the user read #\(n)"); userStartedSaying(replies[n - 1]) }
+            else { sayingActivity() }
+            return
+        }
+        if tr == "=" { dlog("TR says: the user's own language – ignored"); return }
         // replies were on screen for a while and nobody answered → this is a new turn
         if !repliesTurn.isEmpty, Date().timeIntervalSince(repliesShownAt) > 12 { startNewTurn() }
         lastSpeech = Date()
@@ -532,7 +554,7 @@ final class TranslatorEngine: ObservableObject {
         }
 
         // leave the translation on screen long enough to read it
-        let minRead = min(5, max(1.5, Double(lastTranslationWords) * 0.35))
+        let minRead = min(2.5, max(1.0, Double(lastTranslationWords) * 0.15))
         let seen = Date().timeIntervalSince(lastTranslationAt)
         if seen < minRead {
             try? await Task.sleep(for: .seconds(minRead - seen))
