@@ -106,6 +106,10 @@ final class TranslatorEngine: ObservableObject {
     private var background: String {
         var parts: [String] = []
         if !settings.aboutMe.trimmingCharacters(in: .whitespaces).isEmpty { parts.append("About the user: \(settings.aboutMe)") }
+        let place = settings.country.trimmingCharacters(in: .whitespaces)
+        if !place.isEmpty {
+            parts.append("Place: \(place) – the other person most likely speaks the local variety: expect regional words, slang, local expressions and loanwords.")
+        }
         if !summary.isEmpty { parts.append("Conversation so far: \(summary)") }
         return parts.joined(separator: "\n")
     }
@@ -145,6 +149,7 @@ final class TranslatorEngine: ObservableObject {
         guard settings.isConfigured else { status = "Add your API key and model in Settings."; return }
         let key = settings.apiKey
         Task.detached { _ = try? await LLMClient.listModels(apiKey: key) }   // opens the connection early
+        Task { _ = await self.repeatPhrase() }                               // ready for the first tap
         guard await SpeechListener.requestPermissions() else {
             status = "Allow microphone and speech recognition in Settings."; return
         }
@@ -365,12 +370,10 @@ final class TranslatorEngine: ObservableObject {
         drafts[text] = job
         Task {
             guard let tr = try? await job.value else { return }   // nil = noise
-            // still being spoken (the final sentence will show it otherwise)
+            // not shown (a calmer picture – whole sentences only), but ready when the sentence ends,
+            // and the replies start being prepared
             guard self.drafts[text] != nil, self.pendingOrig.isEmpty else { return }
             dlog(String(format: "DRAFT %.1fs ", Date().timeIntervalSince(started)) + short(tr))
-            self.show(self.turnBody(adding: tr))
-            self.lastTranslationAt = Date()
-            self.lastTranslationWords = tr.split(separator: " ").count
             if self.settings.replies { self.startPrefetch(adding: text, translation: tr) }
         }
     }
@@ -538,7 +541,7 @@ final class TranslatorEngine: ObservableObject {
 
         lastTurnScreen = turnBody()
         lastTurnText = turnTr.joined(separator: " ")
-        replies = result.items; gist = result.gist; mode = "reply"
+        replies = Array(result.items.prefix(settings.replyCount)); gist = result.gist; mode = "reply"
         repliesTurn = turn; repliesShownAt = Date(); prefetch = nil
         showingTranslation = false
         showReplies()
@@ -566,7 +569,7 @@ final class TranslatorEngine: ObservableObject {
         startNewTurn()
         var questions: [Reply] = []
         if mode == "reply", let fu = followups, let idx = replies.firstIndex(of: said) {
-            if let all = try? await fu.value, idx < all.count { questions = all[idx] }
+            if let all = try? await fu.value, idx < all.count { questions = Array(all[idx].prefix(settings.replyCount)) }
         }
         followups = nil
         if questions.isEmpty {
@@ -633,7 +636,7 @@ final class TranslatorEngine: ObservableObject {
         let text = renderAll()
         guard settings.boxes else { show(text); return }
         let header = mode == "ask" ? lang.t("ask") : mode == "say" ? lang.t("say") : Self.ending(lastTurnText, max: 120)
-        let rows = replies.prefix(3).map { r -> G1Image.Row in
+        let rows = replies.prefix(settings.replyCount).map { r -> G1Image.Row in
             let sign = signs[mode == "ask" ? "ask" : r.kind] ?? "•"
             let left = r.meaning.isEmpty ? "\(sign) \(r.text)" : "\(sign) \(r.meaning)"
             return G1Image.Row(left: left, right: r.pron.isEmpty ? r.text : r.pron)
@@ -778,6 +781,42 @@ final class TranslatorEngine: ObservableObject {
         status = fails.isEmpty ? "Test OK" : "Test: \(fails.count) problem(s) – see Log"
     }
 
+    // MARK: - "Could you repeat that more slowly?"
+
+    private var repeatKey: String { "repeat.\(convLang).\(settings.nativeLanguage)" }
+    private var repeatTask: Task<Reply?, Never>?
+
+    /// Prepared once per language pair (and remembered), so a tap shows it at once.
+    private func repeatPhrase() async -> Reply? {
+        if let d = UserDefaults.standard.dictionary(forKey: repeatKey) as? [String: String],
+           let text = d["text"], !text.isEmpty {
+            return Reply(kind: "say", text: text, pron: d["pron"] ?? "", meaning: d["meaning"] ?? "")
+        }
+        if repeatTask == nil {
+            let interp = interpreter, l = convLang, key = repeatKey
+            repeatTask = Task {
+                guard let r = try? await interp.sayIt("Sorry, could you please repeat that more slowly?", lang: l, context: []) else { return nil }
+                UserDefaults.standard.set(["text": r.text, "pron": r.pron, "meaning": r.meaning], forKey: key)
+                return r
+            }
+        }
+        let r = await repeatTask?.value
+        repeatTask = nil
+        return r
+    }
+
+    /// One tap: the polite "please repeat more slowly" big on the glasses, ready to be read out.
+    func askToRepeat() async {
+        guard running, !paused, !dictating else { return }
+        guard let r = await repeatPhrase() else { return }
+        dlog("REPEAT SLOWLY " + short(r.text))
+        startNewTurn()                       // what they say next is the repeated turn
+        cancelTurnTimer()
+        followups?.cancel(); followups = nil
+        replies = [r]; mode = "say"
+        showReplies(highlight: r)
+    }
+
     // MARK: - Say it in my language
 
     /// Hold (left TouchBar or the button in the app): the user speaks in their own language.
@@ -826,10 +865,7 @@ final class TranslatorEngine: ObservableObject {
         case .longPressRelease:
             stopSay()
         case .singleTap:
-            // switch between what they said and the replies
-            guard !replies.isEmpty, mode == "reply", !lastTurnScreen.isEmpty else { break }
-            showingTranslation.toggle()
-            if showingTranslation { show(lastTurnScreen) } else { showReplies() }
+            Task { await askToRepeat() }
         case .headUp:
             if !replies.isEmpty { showingTranslation = false; showReplies() }
         default: break

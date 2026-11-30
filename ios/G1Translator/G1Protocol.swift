@@ -189,8 +189,8 @@ enum G1Image {
     /// on the right. Fits the space: fewer header lines first, then a smaller font.
     static func table(header: String, rows: [Row]) -> (bmp: Data, preview: UIImage) {
         let size = CGSize(width: width, height: height)
-        let leftW: CGFloat = (178 * min(textScale, 1.25)).rounded(), gutter: CGFloat = 8
-        let rightW = size.width - leftW - gutter - 4
+        let gutter: CGFloat = 8
+        func leftWidth(_ fontSize: CGFloat) -> CGFloat { min(250, (178 * fontSize * textScale / 17).rounded()) }
 
         func lines(_ s: String, _ font: UIFont, _ w: CGFloat) -> Int {
             let h = NSAttributedString(string: s, attributes: [.font: font])
@@ -199,9 +199,10 @@ enum G1Image {
         }
         // choose font size and header lines so that everything fits
         var plan: (fontSize: CGFloat, headerLines: Int, rowLines: [Int])?
-        search: for fontSize in [CGFloat(17), 16, 15, 14] {
+        search: for fontSize in [CGFloat(23), 21, 19, 18, 17, 16, 15, 14] {
             let f = glassFont(fontSize, .medium)
             let fb = glassFont(fontSize, .bold)
+            let leftW = leftWidth(fontSize), rightW = size.width - leftW - gutter - 4
             let rowLines = rows.map { max(min(lines($0.left, fb, leftW), 2), lines($0.right, f, rightW)) }
             let rowsH = rowLines.reduce(0) { $0 + CGFloat($1) * f.lineHeight + 5 }
             let maxHeader = header.isEmpty ? 0 : min(2, lines(header, f, size.width - 8))
@@ -214,6 +215,7 @@ enum G1Image {
         let p = plan ?? (14, header.isEmpty ? 0 : 1, rows.map { _ in 2 })
         let font = glassFont(p.fontSize, .medium)
         let bold = glassFont(p.fontSize, .bold)
+        let leftW = leftWidth(p.fontSize), rightW = size.width - leftW - gutter - 4
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

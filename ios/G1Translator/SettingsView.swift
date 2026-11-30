@@ -58,6 +58,14 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    TextField(settings.t("e.g. Paraguay"), text: $settings.country)
+                } header: {
+                    Text(settings.t("Country / place"))
+                } footer: {
+                    Text(settings.t("The translation counts with local words and slang. For speech recognition choose the closest variant in “They speak”, e.g. Spanish (Latin America)."))
+                }
+
+                Section {
                     TextField(settings.t("e.g. Czech couple on holiday in Paraguay"), text: $settings.aboutMe, axis: .vertical)
                         .lineLimit(2...4)
                 } header: {
@@ -90,6 +98,11 @@ struct SettingsView: View {
                 Section(settings.t("Display")) {
                     Toggle(settings.t("Replies in boxes (more room)"), isOn: $settings.boxes)
                     if settings.boxes {
+                        Picker(settings.t("Replies"), selection: $settings.replyCount) {
+                            Text("2").tag(2)
+                            Text("3").tag(3)
+                        }
+                        .pickerStyle(.segmented)
                         VStack(alignment: .leading) {
                             Text("\(settings.t("Text size")): \(Int((settings.textScale * 100).rounded())) %")
                             Slider(value: $settings.textScale, in: 0.8...1.5, step: 0.05)

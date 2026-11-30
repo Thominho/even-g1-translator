@@ -129,6 +129,15 @@ struct ContentView: View {
                     .buttonStyle(.bordered)
                     .tint(engine.dictating ? .orange : green)
 
+                    Button {
+                        Task { await engine.askToRepeat() }
+                    } label: {
+                        Label(settings.t("Ask to repeat slowly"), systemImage: "tortoise")
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(green)
+
                     HStack {
                         Button(settings.t(engine.paused ? "Resume" : "Pause")) { engine.togglePause() }
                         Spacer()

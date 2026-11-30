@@ -18,6 +18,10 @@ final class Settings: ObservableObject {
     @Published var micMode: String { didSet { d.set(micMode, forKey: "micMode") } }   // auto | glasses | phone
     @Published var onlineRecognition: Bool { didSet { d.set(onlineRecognition, forKey: "onlineRecognition") } }
     @Published var apiKey: String { didSet { Keychain.save(apiKey, for: "apiKey") } }
+    /// Where the conversation happens (e.g. "Paraguay") – local words and slang.
+    @Published var country: String { didSet { d.set(country, forKey: "country") } }
+    /// How many reply suggestions to show (2 = bigger text).
+    @Published var replyCount: Int { didSet { d.set(replyCount, forKey: "replyCount") } }
     /// Picture text size (1 = normal) and bold text – for sharpness on the lenses.
     @Published var textScale: Double { didSet { d.set(textScale, forKey: "textScale") } }
     @Published var boldText: Bool { didSet { d.set(boldText, forKey: "boldText") } }
@@ -45,6 +49,8 @@ final class Settings: ObservableObject {
         aboutMe = d.string(forKey: "aboutMe") ?? ""
         boxes = d.object(forKey: "boxes") as? Bool ?? true
         textScale = d.object(forKey: "textScale") as? Double ?? 1.0
+        country = d.string(forKey: "country") ?? ""
+        replyCount = d.object(forKey: "replyCount") as? Int ?? 3
         boldText = d.object(forKey: "boldText") as? Bool ?? true
         ownVoiceLevel = d.object(forKey: "ownVoiceLevel") as? Double ?? 0
     }
