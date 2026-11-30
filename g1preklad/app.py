@@ -257,21 +257,37 @@ class Translator:
     def render_all(self) -> str:
         """All suggestions on one screen: '<sign> meaning: pronunciation' per line.
 
-        The G1 shows 5 lines; if the wrapped text would not fit, drop the header,
-        then the meanings, so everything stays on one screen (no tapping needed)."""
-        def build(header: bool, meaning: bool) -> list[str]:
-            lines = [f"{self.L.t('ask')}:"] if header and self.mode == "ask" else []
-            for r in self.replies:
-                sign = self.PREFIX.get("ask" if self.mode == "ask" else r.kind, "*")
-                say = r.pron or r.text
-                lines.append(f"{sign} {r.meaning}: {say}" if meaning and r.meaning else f"{sign} {say}")
-            return lines
-
-        for header, meaning in ((True, True), (False, True), (False, False)):
-            text = "\n".join(build(header, meaning))
-            if len(P.wrap(text, self.g.chars_per_line)) <= P.LINES_PER_SCREEN:
-                return text
-        return text
+        The G1 shows 5 lines. The meaning must always stay (without it the user can't pick),
+        so if it doesn't fit drop the header, then the last reply, and as a last resort
+        shorten the pronunciation."""
+        width = self.g.chars_per_line
+        header = f"{self.L.t('ask')}:" if self.mode == "ask" else None
+        rows = []
+        for r in self.replies:
+            sign = self.PREFIX.get("ask" if self.mode == "ask" else r.kind, "*")
+            say = r.pron or r.text
+            rows.append(f"{sign} {r.meaning}: {say}" if r.meaning else f"{sign} {say}")
+        for count in sorted({len(rows), min(len(rows), 2)}, reverse=True):
+            for top in (True, False):
+                lines = ([header] if top and header else []) + rows[:count]
+                text = "\n".join(lines)
+                if len(P.wrap(text, width)) <= P.LINES_PER_SCREEN:
+                    return text
+        count = min(len(rows), 2)
+        if not count:
+            return header or ""
+        per = max(1, P.LINES_PER_SCREEN // count)
+        out: list[str] = []
+        for row in rows[:count]:
+            w = P.wrap(row, width)
+            if len(w) > per:
+                w = w[:per]
+                last = w[-1]
+                while last and len(P.wrap(last + "…", width)) > 1:
+                    last = last[:-1]
+                w[-1] = last + "…"
+            out += w
+        return "\n".join(out)
 
     def _start_cycle(self) -> None:
         """Hands-free: rotate through the suggestions automatically."""

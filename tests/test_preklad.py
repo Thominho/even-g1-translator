@@ -311,5 +311,6 @@ async def test_all_replies_at_once_default():
     await speak(src, 1)                                # přečetl ANO → otázky, taky všechny najednou
     scr = g.screens[-1]
     assert len(P.wrap(scr, g.chars_per_line)) <= 5     # vše se vejde na jednu obrazovku
-    assert scr.count("? ") == 3 and "i a ti te gusta praga" in scr
+    # významy zůstávají vždy (bez nich nevím, co říkám) – radši méně možností než bez češtiny
+    assert scr.count("? ") >= 2 and ": " in scr
     await t.stop()

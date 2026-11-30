@@ -614,26 +614,42 @@ final class TranslatorEngine: ObservableObject {
     /// If it would not fit on 5 lines, drop the header, then the meanings.
     private func renderAll() -> String {
         let signs = ["yes": "+", "no": "-", "question": "?", "other": "•", "ask": "?", "say": ">"]
-        func build(top: Bool, meaning: Bool, count: Int) -> String {
-            var lines: [String] = []
-            if top {
-                if mode == "ask" { lines.append("\(lang.t("ask")):") }
-                else if mode == "reply", !lastTurnText.isEmpty { lines.append("» " + Self.ending(lastTurnText, max: 34)) }
-            }
-            for r in replies.prefix(count) {
-                let sign = signs[mode == "ask" ? "ask" : r.kind] ?? "*"
-                let say = r.pron.isEmpty ? r.text : r.pron
-                lines.append(meaning && !r.meaning.isEmpty ? "\(sign) \(r.meaning): \(say)" : "\(sign) \(say)")
-            }
-            return lines.joined(separator: "\n")
+        let width = settings.charsPerLine
+        let maxLines = G1Protocol.linesPerScreen
+        var header: String? = nil
+        if mode == "ask" { header = "\(lang.t("ask")):" }
+        else if mode == "reply", !lastTurnText.isEmpty { header = "» " + Self.ending(lastTurnText, max: 34) }
+        let rows = replies.map { r -> String in
+            let sign = signs[mode == "ask" ? "ask" : r.kind] ?? "*"
+            let say = r.pron.isEmpty ? r.text : r.pron
+            return r.meaning.isEmpty ? "\(sign) \(say)" : "\(sign) \(r.meaning): \(say)"
         }
-        // keep as much as fits on 5 lines: meanings matter most, then what it answers, then the 3rd reply
-        let n = replies.count
-        for (top, meaning, count) in [(true, true, n), (false, true, n), (true, true, 2), (false, true, 2), (false, false, n)] {
-            let text = build(top: top, meaning: meaning, count: count)
-            if G1Protocol.fits(text, width: settings.charsPerLine) { return text }
+        // The meaning must always stay – without it the user can't pick. Only 5 lines of text fit,
+        // so drop the header, then the last reply, and as a last resort shorten the pronunciation.
+        for count in Array(Set([rows.count, min(rows.count, 2)])).sorted(by: >) {
+            for top in [true, false] {
+                var lines = Array(rows.prefix(count))
+                if top, let h = header { lines.insert(h, at: 0) }
+                let text = lines.joined(separator: "\n")
+                if G1Protocol.fits(text, width: width) { return text }
+            }
         }
-        return build(top: false, meaning: false, count: n)
+        let count = min(rows.count, 2)
+        guard count > 0 else { return header ?? "" }
+        let room = header == nil || maxLines - 1 < count * 2 ? maxLines : maxLines - 1
+        let per = max(1, room / count)
+        var lines: [String] = room < maxLines ? [header!] : []
+        for row in rows.prefix(count) {
+            var w = G1Protocol.wrap(row, width: width)
+            if w.count > per {
+                w = Array(w.prefix(per))
+                var last = w[per - 1]
+                while !last.isEmpty, G1Protocol.wrap(last + "…", width: width).count > 1 { last.removeLast() }
+                w[per - 1] = last + "…"
+            }
+            lines += w
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// The end of a long text ("…what they asked last") – the question is usually at the end.
