@@ -437,7 +437,7 @@ final class TranslatorEngine: ObservableObject {
         saying = reply
         sayingSince = Date()
         cancelTurnTimer()
-        showReplies(highlight: reply)            // keep it on screen, marked, so the whole sentence can be read
+        // the replies stay on screen unchanged – nothing jumps while the user is reading one out
         sayingActivity()
     }
 
@@ -570,8 +570,9 @@ final class TranslatorEngine: ObservableObject {
         }
         followups = nil
         if questions.isEmpty {
+            // the user knows what they said – just wait for the other person
             replies = []; mode = "reply"
-            show("\(lang.t("you_said")): \(said.meaning.isEmpty ? said.text : said.meaning)\n\(lang.t("listening"))")
+            show(lang.t("listening"))
         } else {
             replies = questions; mode = "ask"
             showReplies()
