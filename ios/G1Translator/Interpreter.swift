@@ -118,19 +118,22 @@ struct Interpreter {
         earlier sentences to work out what the person really means (topic, names, places, numbers, \
         regional words and slang) and translate that meaning. If it is clearly not \(lang) speech \
         or is meaningless noise, return exactly: -
-        The user wearing the glasses is a \(native) speaker who doesn't speak \(lang). Their own words \
-        are picked up too: if the text is most likely the user reading aloud one of the suggested \
-        sentences listed below (even partly, with a strong accent, or badly garbled by the speech \
-        recognition), return exactly #1, #2 or #3. If it is most likely \(native) speech misheard \
-        as \(lang), return exactly: =
         """
         var user = background.isEmpty ? "" : "Background:\n\(background)\n\n"
         if !context.isEmpty {
             user += "Earlier sentences (context only, do not translate):\n" + context.suffix(8).joined(separator: "\n") + "\n\n"
         }
         if !suggestions.isEmpty {
-            user += "Suggestions on the user's screen right now:\n"
-                + suggestions.prefix(3).enumerated().map { "#\($0.offset + 1) \($0.element)" }.joined(separator: "\n") + "\n\n"
+            user += """
+            The user (who doesn't speak \(lang)) has these suggested sentences on their screen and may \
+            be reading one aloud with a strong accent:
+            \(suggestions.prefix(3).enumerated().map { "#\($0.offset + 1) \($0.element)" }.joined(separator: "\n"))
+            Only if the text below is clearly one of them (the same sentence or its start – most of the \
+            words match, just misheard), return exactly #1, #2 or #3 instead of a translation. \
+            When in doubt, translate it.
+
+
+            """
         }
         user += "Language: \(lang)\nTranslate into \(native):\n\(text)"
         let out = try await llm.chat(system: system, user: user, maxTokens: 300)
