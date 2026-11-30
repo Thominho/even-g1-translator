@@ -47,6 +47,16 @@ final class SpeechListener: ObservableObject {
     private var mode: MicMode = .auto
     private var online = true
 
+    /// iOS 26 SpeechAnalyzer: one session for the whole conversation (no restarts after every
+    /// sentence, no one-minute limit). Sentences are still cut by our pause timer.
+    private var analyzer: AnyObject?
+    private var useAnalyzer = false
+    private var analyzerFinals: [String] = []
+    private var analyzerVolatile = ""
+    /// Words of the running transcript already given out as sentences.
+    private var emittedWords = 0
+    private var startCount = 0
+
     private let pcmFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000,
                                           channels: 1, interleaved: false)!
     /// Used on the audio thread only.
@@ -62,8 +72,9 @@ final class SpeechListener: ObservableObject {
 
     // MARK: - Start / stop
 
-    func start(localeID: String, mode: MicMode, online: Bool) {
+    func start(localeID: String, mode: MicMode, online: Bool, newRecognizer: Bool = false) {
         stop()
+        startCount += 1
         self.mode = mode
         self.online = online
         conversationLocale = localeID
@@ -94,6 +105,7 @@ final class SpeechListener: ObservableObject {
             running = true
             error = nil
             startRecognition()
+            if newRecognizer { Task { await self.switchToAnalyzer(localeID: localeID, start: startCount) } }
         } catch {
             self.error = error.localizedDescription
             stop()
@@ -104,6 +116,7 @@ final class SpeechListener: ObservableObject {
         sentenceTimer?.cancel()
         task?.cancel(); task = nil
         request?.endAudio(); request = nil
+        stopAnalyzer()
         if engine.isRunning {
             engine.stop()
             engine.inputNode.removeTap(onBus: 0)
@@ -122,6 +135,8 @@ final class SpeechListener: ObservableObject {
         let pending = current.trimmingCharacters(in: .whitespacesAndNewlines)
         task?.cancel(); request?.endAudio()
         if !pending.isEmpty { onSentence?(pending, voiceLevel()) }
+        markAnalyzerEmitted()
+        current = ""
         dictating = true
         glassesVoice = []
         recognizer = rec
@@ -143,7 +158,13 @@ final class SpeechListener: ObservableObject {
         dictating = false
         task?.cancel(); request?.endAudio()
         recognizer = SFSpeechRecognizer(locale: Locale(identifier: conversationLocale))
-        if running { startRecognition() }
+        current = ""
+        if useAnalyzer {
+            request = nil; task = nil
+            markAnalyzerEmitted()                 // what was heard meanwhile is not the other person
+        } else if running {
+            startRecognition()
+        }
         if !text.isEmpty { onDictation?(text) }
     }
 
@@ -231,14 +252,19 @@ final class SpeechListener: ObservableObject {
     }
 
     private func append(_ samples: [Int16]) {
-        guard let request,
+        let toAnalyzer = useAnalyzer && !dictating
+        guard toAnalyzer || request != nil,
               let buffer = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: AVAudioFrameCount(samples.count)),
               let channel = buffer.int16ChannelData?[0] else { return }
         buffer.frameLength = AVAudioFrameCount(samples.count)
         samples.withUnsafeBufferPointer { src in
             channel.update(from: src.baseAddress!, count: samples.count)
         }
-        request.append(buffer)
+        if toAnalyzer {
+            feedAnalyzer(buffer)
+        } else {
+            request?.append(buffer)
+        }
     }
 
     nonisolated private static func rms(_ samples: [Int16]) -> Float {
@@ -251,7 +277,7 @@ final class SpeechListener: ObservableObject {
     // MARK: - Recognition
 
     private func startRecognition() {
-        guard let recognizer else { return }
+        guard let recognizer, !useAnalyzer || dictating else { return }
         generation += 1
         let gen = generation
         let req = SFSpeechAudioBufferRecognitionRequest()
@@ -301,6 +327,7 @@ final class SpeechListener: ObservableObject {
     }
 
     private func handle(text: String?, isFinal: Bool, failed: Bool) {
+        if useAnalyzer && !dictating && failed { return }     // a classic request ending after the switch
         if dictating {
             if let text, !text.isEmpty { current = text }
             return
@@ -360,6 +387,15 @@ final class SpeechListener: ObservableObject {
     private func finishSentence() {
         sentenceTimer?.cancel()
         let text = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        if useAnalyzer && !dictating {
+            // the session keeps running – just remember what has been given out
+            let lvl = voiceLevel()
+            markAnalyzerEmitted()
+            current = ""
+            glassesVoice = []
+            if !text.isEmpty { onSentence?(text, lvl) }
+            return
+        }
         task?.cancel()
         request?.endAudio()
         guard running else { return }
@@ -367,4 +403,169 @@ final class SpeechListener: ObservableObject {
         startRecognition()
         if !text.isEmpty { onSentence?(text, lvl) }
     }
+
+    // MARK: - SpeechAnalyzer (iOS 26)
+
+    private func analyzerWords() -> [Substring] {
+        (analyzerFinals + [analyzerVolatile]).joined(separator: " ").split(separator: " ")
+    }
+
+    private func markAnalyzerEmitted() {
+        emittedWords = analyzerWords().count
+        if analyzerVolatile.isEmpty { analyzerFinals = []; emittedWords = 0 }    // a clean cut – start afresh
+    }
+
+    /// A result from the analyzer: finished parts are kept, the volatile tail is replaced.
+    fileprivate func analyzerResult(_ text: String, isFinal: Bool) {
+        guard useAnalyzer else { return }
+        if isFinal {
+            analyzerFinals.append(text)
+            analyzerVolatile = ""
+        } else {
+            analyzerVolatile = text
+        }
+        guard !dictating else { return }
+        if analyzerVolatile.isEmpty, analyzerWords().count <= emittedWords {
+            analyzerFinals = []; emittedWords = 0                 // everything given out – start afresh
+            return
+        }
+        let words = analyzerWords()
+        let fresh = words.dropFirst(min(emittedWords, words.count)).joined(separator: " ")
+        guard !fresh.isEmpty else { return }
+        handle(text: fresh, isFinal: false, failed: false)
+    }
+
+    fileprivate func analyzerFailed(_ message: String) {
+        guard useAnalyzer else { return }
+        dlog("STT new recognition failed (\(message)) → classic")
+        stopAnalyzer()
+        current = ""
+        if running, !dictating { startRecognition() }
+    }
+
+    private func stopAnalyzer() {
+        useAnalyzer = false
+        analyzerFinals = []; analyzerVolatile = ""; emittedWords = 0
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), let a = analyzer as? AnalyzerSession { a.stop() }
+        #endif
+        analyzer = nil
+    }
+
+    private func feedAnalyzer(_ buffer: AVAudioPCMBuffer) {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), let a = analyzer as? AnalyzerSession { a.feed(buffer) }
+        #endif
+    }
+
+    /// Prepares the new recognizer in the background; the classic one listens meanwhile.
+    private func switchToAnalyzer(localeID: String, start: Int) async {
+        #if compiler(>=6.2)
+        guard #available(iOS 26.0, *) else { dlog("STT: new recognition needs iOS 26 – classic"); return }
+        let t = Date()
+        let session = AnalyzerSession(inputFormat: pcmFormat)
+        session.onResult = { [weak self] text, final in self?.analyzerResult(text, isFinal: final) }
+        session.onFailure = { [weak self] msg in self?.analyzerFailed(msg) }
+        do {
+            try await session.start(localeID: localeID)
+        } catch {
+            dlog("STT: new recognition not available (\(error.localizedDescription)) – classic")
+            return
+        }
+        guard running, start == startCount, !dictating else { session.stop(); return }
+        // hand over: what the classic recognizer has heard so far is a sentence of its own
+        let pending = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        sentenceTimer?.cancel()
+        generation += 1                                   // late results of the classic request are ignored
+        task?.cancel(); task = nil
+        request?.endAudio(); request = nil
+        current = ""
+        analyzer = session
+        analyzerFinals = []; analyzerVolatile = ""; emittedWords = 0
+        useAnalyzer = true
+        dlog(String(format: "STT: new on-device recognition (%.1fs to start)", Date().timeIntervalSince(t)))
+        if !pending.isEmpty { onSentence?(pending, voiceLevel()) }
+        #else
+        dlog("STT: new recognition needs Xcode 26 – classic")
+        #endif
+    }
 }
+
+#if compiler(>=6.2)
+/// One SpeechAnalyzer + SpeechTranscriber session fed with 16 kHz mono buffers.
+@available(iOS 26.0, *)
+@MainActor
+final class AnalyzerSession {
+    var onResult: ((String, Bool) -> Void)?
+    var onFailure: ((String) -> Void)?
+    private let inputFormat: AVAudioFormat
+    private var analyzer: SpeechAnalyzer?
+    private var input: AsyncStream<AnalyzerInput>.Continuation?
+    private var resultsTask: Task<Void, Never>?
+    private var format: AVAudioFormat?
+    private var converter: AVAudioConverter?
+
+    init(inputFormat: AVAudioFormat) { self.inputFormat = inputFormat }
+
+    enum Failure: LocalizedError {
+        case unsupported(String)
+        var errorDescription: String? {
+            switch self { case .unsupported(let m): return m }
+        }
+    }
+
+    func start(localeID: String) async throws {
+        guard SpeechTranscriber.isAvailable else { throw Failure.unsupported("not available on this device") }
+        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: localeID)) else {
+            throw Failure.unsupported("language \(localeID) not supported")
+        }
+        let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [],
+                                            reportingOptions: [.volatileResults, .fastResults], attributeOptions: [])
+        if let install = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+            dlog("STT: downloading the speech model for \(locale.identifier)…")
+            try await install.downloadAndInstall()
+        }
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
+        if let format, format != inputFormat { converter = AVAudioConverter(from: inputFormat, to: format) }
+        let (stream, builder) = AsyncStream<AnalyzerInput>.makeStream()
+        input = builder
+        self.analyzer = analyzer
+        resultsTask = Task { [weak self] in
+            do {
+                for try await r in transcriber.results {
+                    self?.onResult?(String(r.text.characters), r.isFinal)
+                }
+            } catch {
+                self?.onFailure?(error.localizedDescription)
+            }
+        }
+        try await analyzer.start(inputSequence: stream)
+    }
+
+    func feed(_ buffer: AVAudioPCMBuffer) {
+        guard let input else { return }
+        guard let converter, let format else { input.yield(AnalyzerInput(buffer: buffer)); return }
+        let ratio = format.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 16
+        guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return }
+        var fed = false
+        var err: NSError?
+        converter.convert(to: out, error: &err) { _, status in
+            if fed { status.pointee = .noDataNow; return nil }
+            fed = true
+            status.pointee = .haveData
+            return buffer
+        }
+        if err == nil, out.frameLength > 0 { input.yield(AnalyzerInput(buffer: out)) }
+    }
+
+    func stop() {
+        input?.finish(); input = nil
+        resultsTask?.cancel(); resultsTask = nil
+        let a = analyzer
+        analyzer = nil
+        Task { await a?.cancelAndFinishNow() }
+    }
+}
+#endif

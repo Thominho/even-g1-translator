@@ -50,11 +50,15 @@ struct SettingsView: View {
                         Text(settings.t("G1 glasses")).tag("glasses")
                         Text(settings.t("iPhone / AirPods")).tag("phone")
                     }
-                    Toggle(settings.t("Better recognition (online)"), isOn: $settings.onlineRecognition)
+                    Toggle(settings.t("New on-device recognition (iOS 26)"), isOn: $settings.newRecognizer)
+                    if !settings.newRecognizer {
+                        Toggle(settings.t("Better recognition (online)"), isOn: $settings.onlineRecognition)
+                    }
                 } header: {
                     Text(settings.t("Audio"))
                 } footer: {
-                    Text(settings.t("Automatic listens with both microphones and uses the one that hears the speaker better. Online recognition is more accurate in noise but needs internet."))
+                    Text(settings.t("Automatic listens with both microphones and uses the one that hears the speaker better. Online recognition is more accurate in noise but needs internet.")
+                         + " " + settings.t("The new recognition (iOS 26 and later) runs on the iPhone without restarts; if it isn't available, the classic one is used."))
                 }
 
                 Section {
@@ -72,6 +76,18 @@ struct SettingsView: View {
                     Text(settings.t("About me"))
                 } footer: {
                     Text(settings.t("Who you are and where you are. Translations and replies take it into account."))
+                }
+
+                Section {
+                    TextField("–", text: $settings.learnedAboutMe, axis: .vertical)
+                        .lineLimit(1...8)
+                    if !settings.learnedAboutMe.isEmpty {
+                        Button(settings.t("Forget"), role: .destructive) { settings.learnedAboutMe = "" }
+                    }
+                } header: {
+                    Text(settings.t("Learned about me"))
+                } footer: {
+                    Text(settings.t("Lasting facts you said about yourself in conversations. Replies use them – edit or delete anything."))
                 }
 
                 Section {

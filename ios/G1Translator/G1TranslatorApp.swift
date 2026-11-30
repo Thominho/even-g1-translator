@@ -62,6 +62,24 @@ struct ContentView: View {
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(green.opacity(0.5)))
                 }
 
+                // what the user wants from the conversation – suggestions steer towards it
+                HStack {
+                    Image(systemName: "target").foregroundStyle(.secondary)
+                    TextField(settings.t("Goal (optional) – e.g. a room for 2 nights, pay by card"), text: $settings.goal)
+                        .submitLabel(.done)
+                        .onSubmit { engine.goalChanged() }
+                    if !settings.goal.isEmpty {
+                        Button {
+                            settings.goal = ""
+                            engine.goalChanged()
+                        } label: { Image(systemName: "xmark.circle.fill") }
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .font(.subheadline)
+                .padding(10)
+                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+
                 if engine.running {
                     Label(settings.t(listener.activeSource == .glasses ? "G1 glasses" : "iPhone / AirPods"),
                           systemImage: "mic.fill")
@@ -149,7 +167,7 @@ struct ContentView: View {
                         }
                         .disabled(engine.learningVoice)
                         Spacer()
-                        Button(settings.t("New conversation")) { engine.newConversation() }
+                        Button(settings.t("New conversation")) { engine.restartConversation() }
                     }
                     .font(.subheadline)
                 }

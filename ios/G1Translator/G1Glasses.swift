@@ -127,16 +127,20 @@ final class G1Glasses: NSObject, ObservableObject {
                     case .text(let t):
                         if self.imageOnScreen { await self.leaveImage() }
                         await self.send(t)
-                        self.textOnScreen = true
+                        self.needsTextBase = false
                     case .image(let bmp, let fallback):
-                        // a text box stays drawn over any later picture → clear the screen first
-                        if self.textOnScreen { await self.leaveImage() }
+                        // the glasses' own "recording" screen (after the microphone is switched on or the
+                        // TouchBar is held) stays under pictures – a text screen replaces it, then the picture
+                        if self.needsTextBase {
+                            await self.send(fallback)
+                            self.needsTextBase = false
+                            dlog("BLE text base before the picture")
+                        }
                         if await self.sendImage(bmp) {
                             self.imageOnScreen = true
                         } else {
                             if self.imageOnScreen { await self.leaveImage() }
                             await self.send(fallback)
-                            self.textOnScreen = true
                         }
                     }
                 }
@@ -152,11 +156,11 @@ final class G1Glasses: NSObject, ObservableObject {
         _ = await write(Data([0x18]), side: "L", waitAck: true, timeoutMs: 800)
         _ = await write(Data([0x18]), side: "R", waitAck: true, timeoutMs: 800)
         imageOnScreen = false
-        textOnScreen = false
         leftImageAt = Date()
         if wantMic {
             lastAudioAt = Date()
             await write(Data([G1Protocol.cmdMic, 1]), side: "R", waitAck: true)
+            needsTextBase = true
         }
         dlog(String(format: "BLE left picture %.2fs", Date().timeIntervalSince(t)))
     }
@@ -164,7 +168,8 @@ final class G1Glasses: NSObject, ObservableObject {
     /// Picture upload as in the official demo: 0x15 packets (address in the first one), 0x20 end, 0x16 CRC.
     /// A picture stays under later text (text is drawn in a black box over it) → leave the picture first.
     private var imageOnScreen = false
-    private var textOnScreen = false
+    /// The glasses may show their own "Release to finish recording" screen → text first, then pictures.
+    private var needsTextBase = true
     private var leftImageAt = Date.distantPast
 
     /// Pause between picture packets – as short as the glasses take (learnt: slower after a failed upload).
@@ -264,6 +269,7 @@ final class G1Glasses: NSObject, ObservableObject {
         wantMic = on
         guard isConnected else { return }
         Task { await self.write(Data([G1Protocol.cmdMic, on ? 1 : 0]), side: "R", waitAck: true) }
+        if on { needsTextBase = true }
         micWatchdog?.cancel()
         guard on else { return }
         lastAudioAt = Date()
@@ -273,7 +279,9 @@ final class G1Glasses: NSObject, ObservableObject {
                 try? await Task.sleep(for: .seconds(3))
                 if self.wantMic, self.isConnected, Date().timeIntervalSince(self.lastAudioAt) > 3 {
                     self.lastAudioAt = Date()
+                    dlog("BLE microphone stopped – switching it on again")
                     await self.write(Data([G1Protocol.cmdMic, 1]), side: "R", waitAck: false)
+                    self.needsTextBase = true
                 }
             }
         }
@@ -307,6 +315,8 @@ final class G1Glasses: NSObject, ObservableObject {
                 if ev == .tripleTap2 { ev = .tripleTap }
                 // "exit to dashboard" (same code as a double tap) caused by our own exit command
                 if ev == .doubleTap, Date().timeIntervalSince(leftImageAt) < 1.5 { return }
+                // holding the TouchBar opens the glasses' own recording screen
+                if ev == .longPress || ev == .longPressRelease { needsTextBase = true }
                 onEvent?(ev, side)
             }
             return
@@ -329,7 +339,7 @@ final class G1Glasses: NSObject, ObservableObject {
             // The glasses keep the last picture across app restarts and reconnects, and text is drawn
             // over it – so assume one may be there and clear it before the first text.
             imageOnScreen = true
-            textOnScreen = true
+            needsTextBase = true
             if let last = lastContent { enqueue(last) } else if !lastScreen.isEmpty { show(lastScreen) }
         }
     }

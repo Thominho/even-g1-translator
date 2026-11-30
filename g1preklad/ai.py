@@ -260,6 +260,10 @@ def pron_es_cs(text: str) -> str:
     while i < len(s):
         c, n, p = s[i], at(i + 1), at(i - 1)
         step = 1
+        if c == "[":                                   # a placeholder ("[čas]") stays as written
+            close = s.index("]", i) if "]" in s[i:] else len(s) - 1
+            out.append("".join(s[i:close + 1])); i = close + 1
+            continue
         if c == "c":
             if n == "h": out.append("č"); step = 2
             else: out.append("s" if n in front and n else "k")

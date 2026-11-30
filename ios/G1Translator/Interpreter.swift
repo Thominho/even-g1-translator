@@ -1,12 +1,12 @@
 import Foundation
 
 /// Reply suggestions + a few words on what they answer.
-struct ReplySet {
+struct ReplySet: Codable {
     var gist: String
     var items: [Reply]
 }
 
-struct Reply: Equatable {
+struct Reply: Equatable, Codable {
     var kind: String      // "yes" | "no" | "question" | "ask"
     var text: String      // in the speaker's language
     var pron: String      // pronunciation spelled for the native language
@@ -142,7 +142,7 @@ struct Interpreter {
     }
 
     func replies(turn: String, lang: String, context: [String], background: String = "",
-                 translated: String = "") async throws -> ReplySet {
+                 translated: String = "", style: String = "") async throws -> ReplySet {
         let system = """
         You help a native \(native) speaker who does not speak \(lang) hold a real, natural \
         conversation in \(lang) through smart glasses. You get what the other person just said \
@@ -158,8 +158,15 @@ struct Interpreter {
           going. Label each with "kind": "yes", "no", "question" or "other".
         - If they asked several things, each option answers all of them (e.g. "Gladly! I finish at five.").
         - If what they said makes no sense, one option politely asks them to repeat slowly.
-        - Use what is known about the user (background); where a detail is unknown (a time, a place), \
-          pick a plausible one.
+        - Use what is known about the user (background and the user's earlier "Me:" lines). Never \
+          invent personal facts (names, times, numbers, plans): prefer replies that don't need them, and \
+          if one does, put a short placeholder in square brackets in \(native) the user fills in, e.g. \
+          "Termino a las [čas]" (keep it in text, pron and meaning).
+        - If the background gives the user's goal, steer towards it when it fits – one option should \
+          move the conversation a step closer to it.
+        - Think of the typical course of this kind of conversation (e.g. hotel check-in: greeting → \
+          booking → name → passport → payment → wifi, breakfast; restaurant: table → order → bill), \
+          know which stage you are at and fit the replies to it.
         - Max 8 words each, simple words, natural word order – how people really talk.
         - Sound like a friendly person, not a textbook or a phrasebook: casual everyday words, warm \
           and relaxed; match the other person's tone, and address them the way they address the user \
@@ -176,6 +183,7 @@ struct Interpreter {
         if !context.isEmpty { user += "Conversation so far:\n" + context.suffix(8).joined(separator: "\n") + "\n\n" }
         user += "They just said:\n\(turn)"
         if !translated.isEmpty { user += "\n\nIn \(native):\n\(translated)" }
+        if !style.isEmpty { user += "\n\n\(style)" }
         let raw = try await llm.chat(system: system, user: user, maxTokens: 900)
         let parsed = Self.parse(raw)
         let items = Self.items(parsed, key: "replies")
@@ -214,6 +222,8 @@ struct Interpreter {
         never about what the user just said about themselves (if the user says "I'm tired", do NOT \
         suggest "Why are you tired?"; suggest e.g. "And you?" or "What are you doing later?"). \
         Don't repeat a question the user has just asked.
+        If the background gives the user's goal, at least one question moves towards it. Fit the \
+        typical course of this kind of conversation (where you are now, what naturally comes next).
         The "meaning" must sound like a native \(native) speaker would naturally say the same thing in this situation – idiomatic and correct, never a word-for-word calque (e.g. Spanish "¿Qué tal el día?" is "How's your day going?", not "How is the day?"). Short (up to 5 words), no full stop at the end.
         Return ONLY JSON: {"followups": [[{"text": "...", "pron": "...", "meaning": "..."}, ...3 items], ...one list per reply, in the same order]}
         """
@@ -235,17 +245,47 @@ struct Interpreter {
         return out
     }
 
-    /// A short running summary of the conversation – gives every translation the bigger picture.
-    func summarize(previous: String, recent: [String]) async throws -> String {
+    /// A short running summary of the conversation – gives every translation the bigger picture –
+    /// plus lasting facts the user said about themselves (remembered for next time).
+    func summarize(previous: String, recent: [String]) async throws -> (summary: String, facts: [String]) {
         let system = """
         You keep a running summary of a live conversation for a translator. In at most 2 short \
         sentences in English, state the setting, who the other person is (role, name if said), the \
-        topic and facts that matter later (names, places, numbers, prices, what was agreed). \
-        Return ONLY the summary.
+        topic, the stage of the conversation and what naturally comes next, and facts that matter \
+        later (names, places, numbers, prices, what was agreed).
+        Also list lasting facts the user ("Me:" lines only) stated about themselves – name, where they \
+        are from, job, family, languages. Not plans for today, not what the other person said, no \
+        guesses, nothing in [brackets]. Short English phrases, [] if none.
+        Return ONLY JSON: {"summary": "...", "user_facts": ["..."]}
         """
         var user = previous.isEmpty ? "" : "Previous summary:\n\(previous)\n\n"
         user += "Latest lines (They = the other person, Me = the user):\n" + recent.joined(separator: "\n")
-        return try await llm.chat(system: system, user: user, maxTokens: 160)
+        let raw = try await llm.chat(system: system, user: user, maxTokens: 260)
+        guard let d = Self.parse(raw) as? [String: Any] else { return (raw, []) }      // plain text: just the summary
+        let facts = (d["user_facts"] as? [Any] ?? []).compactMap { $0 as? String }
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty && !$0.contains("[") }
+        return ((d["summary"] as? String) ?? "", facts)
+    }
+
+    /// The user has a goal and the conversation hasn't started (or stalled): what they can say now.
+    func nextSteps(lang: String, context: [String], background: String) async throws -> [Reply] {
+        let system = """
+        The user is a native \(native) speaker talking with someone in \(lang), which the user does \
+        not speak. The background gives the user's goal. Suggest the 3 short things the user could say \
+        NOW to start or move the conversation towards that goal – natural, friendly everyday spoken \
+        \(lang), max 8 words each, clearly different (e.g. greeting + the request, a direct request, a \
+        question). Fit the typical course of this kind of conversation and what has been said so far. \
+        Never invent personal facts – use a placeholder in square brackets in \(native) instead.
+        Add a pronunciation guide written with \(native) spelling conventions and the meaning in \
+        \(native) (natural, idiomatic, up to 6 words, no full stop). The pronunciation guide respells \
+        exactly the words of "text" – it never translates a word.
+        Return ONLY JSON: {"replies": [{"text": "...", "pron": "...", "meaning": "..."}, ...]}
+        """
+        var user = "Background:\n\(background)\n\n"
+        user += context.isEmpty ? "Nothing has been said yet." : "Conversation so far:\n" + context.suffix(8).joined(separator: "\n")
+        let raw = try await llm.chat(system: system, user: user, maxTokens: 700)
+        return Self.items(Self.parse(raw), key: "replies").prefix(3)
+            .compactMap { Self.reply($0, kind: "next").map { respell($0, lang: lang) } }
     }
 
     /// The user said something in their own language → how to say it in the conversation language.
@@ -379,6 +419,10 @@ enum Pronounce {
         while i < s.count {
             let c = s[i], n = at(i + 1), p = at(i - 1)
             var step = 1
+            if c == "[" {                                    // a placeholder ("[čas]") stays as written
+                let close = s[i...].firstIndex(of: "]") ?? s.count - 1
+                out += String(s[i...close]); i = close + 1; continue
+            }
             switch c {
             case "c":
                 if n == "h" { out += "č"; step = 2 } else { out += isFront(n) ? "s" : "k" }

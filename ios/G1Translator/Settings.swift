@@ -31,6 +31,15 @@ final class Settings: ObservableObject {
     @Published var aboutMe: String { didSet { d.set(aboutMe, forKey: "aboutMe") } }
     /// The user's own voice on the glasses microphone (0 = not learned yet).
     @Published var ownVoiceLevel: Double { didSet { d.set(ownVoiceLevel, forKey: "ownVoiceLevel") } }
+    /// What the user wants from this conversation – suggestions steer towards it.
+    @Published var goal: String { didSet { d.set(goal, forKey: "goal") } }
+    /// Lasting facts the user said about themselves in conversations (one per line, editable).
+    @Published var learnedAboutMe: String { didSet { d.set(learnedAboutMe, forKey: "learnedAboutMe") } }
+    /// iOS 26 on-device recognition (SpeechAnalyzer) when available, else the classic recognizer.
+    @Published var newRecognizer: Bool { didSet { d.set(newRecognizer, forKey: "newRecognizer") } }
+    /// Which reply kinds the user picks and how long they are – suggestions adapt to it.
+    private(set) var pickCounts: [String: Int] { didSet { d.set(pickCounts, forKey: "pickCounts") } }
+    private(set) var pickWords: Double { didSet { d.set(pickWords, forKey: "pickWords") } }
 
     init() {
         let d = UserDefaults.standard
@@ -53,6 +62,36 @@ final class Settings: ObservableObject {
         replyCount = d.object(forKey: "replyCount") as? Int ?? 3
         boldText = d.object(forKey: "boldText") as? Bool ?? true
         ownVoiceLevel = d.object(forKey: "ownVoiceLevel") as? Double ?? 0
+        goal = d.string(forKey: "goal") ?? ""
+        learnedAboutMe = d.string(forKey: "learnedAboutMe") ?? ""
+        newRecognizer = d.object(forKey: "newRecognizer") as? Bool ?? true
+        pickCounts = d.dictionary(forKey: "pickCounts") as? [String: Int] ?? [:]
+        pickWords = d.object(forKey: "pickWords") as? Double ?? 0
+    }
+
+    var totalPicks: Int { pickCounts.values.reduce(0, +) }
+
+    func recordPick(kind: String, words: Int) {
+        let n = totalPicks
+        if ["yes", "no", "question", "other"].contains(kind) { pickCounts[kind, default: 0] += 1 }
+        pickWords = n == 0 ? Double(words) : pickWords * 0.85 + Double(words) * 0.15
+    }
+
+    /// The kind the user clearly prefers (at least half of 10+ picks), if any.
+    var favouriteKind: String? {
+        let n = totalPicks
+        guard n >= 10, let top = pickCounts.max(by: { $0.value < $1.value }), Double(top.value) >= Double(n) * 0.5 else { return nil }
+        return top.key
+    }
+
+    /// Adds facts learned in a conversation (no duplicates, the newest 12 kept).
+    func learn(_ facts: [String]) {
+        var lines = learnedAboutMe.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let known = Set(lines.map { $0.lowercased() })
+        let new = facts.filter { !known.contains($0.lowercased()) }
+        guard !new.isEmpty else { return }
+        lines += new
+        learnedAboutMe = lines.suffix(12).joined(separator: "\n")
     }
 
     /// App interface text in the chosen app language (English by default).
