@@ -165,7 +165,8 @@ struct Interpreter {
           and relaxed; match the other person's tone, and address them the way they address the user \
           (e.g. tú/usted). No stiff formulas.
         For each add a pronunciation guide written with \(native) spelling conventions, so a \(native) \
-        speaker reading it naturally sounds right, and its meaning in \(native).
+        speaker reading it naturally sounds right, and its meaning in \(native). \
+        The pronunciation guide respells exactly the words of "text", one by one – it never translates a word or swaps it for a \(native) word.
         The "meaning" must sound like a native \(native) speaker would naturally say the same thing in \
         this situation – idiomatic and correct, never a word-for-word calque (e.g. Spanish \
         "¿Qué tal el día?" is "How's your day going?", not "How is the day?"). Up to 6 words, no full stop.
@@ -181,7 +182,8 @@ struct Interpreter {
         let kinds = ["yes", "no", "question", "other"]
         let out: [Reply] = items.prefix(3).enumerated().compactMap { i, d in
             guard let r = Self.reply(d, kind: nil) else { return nil }
-            return kinds.contains(r.kind) ? r : Reply(kind: kinds[min(i, 2)], text: r.text, pron: r.pron, meaning: r.meaning)
+            let fixed = respell(r, lang: lang)
+            return kinds.contains(r.kind) ? fixed : Reply(kind: kinds[min(i, 2)], text: fixed.text, pron: fixed.pron, meaning: fixed.meaning)
         }
         if out.isEmpty {
             let flat = raw.replacingOccurrences(of: "\n", with: "⏎")
@@ -203,7 +205,8 @@ struct Interpreter {
         you?'); otherwise a natural reaction question,
         2.–3. other sensible, friendly questions on the topic.
         Each max 5 words, simple vocabulary, with a pronunciation guide in \(native) spelling \
-        conventions and the meaning in \(native) (they must fit on a tiny display).
+        conventions and the meaning in \(native) (they must fit on a tiny display). \
+        The pronunciation guide respells exactly the words of "text", one by one – it never translates a word or swaps it for a \(native) word.
         Questions must be natural and make sense in this conversation – what a friendly person \
         would really ask next.
         Perspective: these are questions the USER asks the OTHER person – about the other person, \
@@ -227,7 +230,7 @@ struct Interpreter {
             groups = g.map { Self.items($0, key: "questions") }       // [{"questions": [...]}, ...]
         }
         if groups.isEmpty { await dlog("FOLLOWUPS RAW: " + String(raw.prefix(200)).replacingOccurrences(of: "\n", with: " ")) }
-        var out = groups.prefix(replies.count).map { $0.prefix(3).compactMap { Self.reply($0, kind: "ask") } }
+        var out = groups.prefix(replies.count).map { $0.prefix(3).compactMap { Self.reply($0, kind: "ask").map { respell($0, lang: lang) } } }
         while out.count < replies.count { out.append([]) }
         return out
     }
@@ -252,7 +255,8 @@ struct Interpreter {
         not speak. Translate what the user wants to say into natural, simple, polite spoken \(lang) \
         (short sentences, fitting the conversation). Add a pronunciation guide written with \(native) \
         spelling conventions so a \(native) speaker reading it naturally sounds right, and a very short \
-        \(native) summary of the meaning (max 6 words, natural \(native), no full stop).
+        \(native) summary of the meaning (max 6 words, natural \(native), no full stop). \
+        The pronunciation guide respells exactly the words of "text", one by one – it never translates a word or swaps it for a \(native) word.
         Return ONLY JSON: {"text": "...", "pron": "...", "meaning": "..."}
         """
         var user = background.isEmpty ? "" : "Background:\n\(background)\n\n"
@@ -260,9 +264,16 @@ struct Interpreter {
         user += "The user wants to say:\n\(text)"
         let raw = try await llm.chat(system: system, user: user, maxTokens: 600)
         if let d = (Self.parse(raw) as? [String: Any]) ?? Self.items(Self.parse(raw), key: "").first,
-           let r = Self.reply(d, kind: "say") { return r }
+           let r = Self.reply(d, kind: "say") { return respell(r, lang: lang) }
         await dlog("SAY RAW: " + String(raw.prefix(200)).replacingOccurrences(of: "\n", with: " "))
         throw LLMClient.LLMError.api("Could not translate")
+    }
+
+    /// Spanish is spelled regularly, so for Czech speakers the pronunciation is made by rules –
+    /// the model sometimes slips a Czech word into it ("tu taky eres guapa").
+    private func respell(_ r: Reply, lang: String) -> Reply {
+        guard native == "Czech", lang.hasPrefix("Spanish"), !r.text.contains(where: \.isNumber) else { return r }
+        return Reply(kind: r.kind, text: r.text, pron: Pronounce.spanishInCzech(r.text), meaning: r.meaning)
     }
 
     /// Lenient JSON: code fences, text around the JSON, trailing commas, a top-level array.
@@ -353,4 +364,50 @@ func similarity(_ a: String, _ b: String) -> Double {
         prev = cur
     }
     return 1 - Double(prev[y.count]) / Double(max(x.count, y.count))
+}
+
+/// Spanish read with Czech spelling: "¿Quieres una cerveza?" → "kjeres una serbesa?"
+enum Pronounce {
+    static func spanishInCzech(_ text: String) -> String {
+        let vowels: Set<Character> = ["a", "e", "i", "o", "u", "á", "é", "í", "ó", "ú", "ü"]
+        let front: Set<Character> = ["e", "i", "é", "í"]
+        let s = Array(text.lowercased().filter { $0 != "¿" && $0 != "¡" })
+        func at(_ k: Int) -> Character? { k >= 0 && k < s.count ? s[k] : nil }
+        func isFront(_ c: Character?) -> Bool { c.map { front.contains($0) } ?? false }
+        var out = ""
+        var i = 0
+        while i < s.count {
+            let c = s[i], n = at(i + 1), p = at(i - 1)
+            var step = 1
+            switch c {
+            case "c":
+                if n == "h" { out += "č"; step = 2 } else { out += isFront(n) ? "s" : "k" }
+            case "q":
+                out += "k"; if n == "u" { step = 2 }
+            case "g":
+                if n == "u", isFront(at(i + 2)) { out += "g"; step = 2 }        // guerra, guitarra
+                else if n == "ü" { out += "gu"; step = 2 }                       // pingüino
+                else { out += isFront(n) ? "ch" : "g" }                          // gente / gato
+            case "j": out += "ch"
+            case "h": break                                                      // silent
+            case "l": if n == "l" { out += "j"; step = 2 } else { out += "l" }
+            case "r": out += "r"; if n == "r" { step = 2 }
+            case "z": out += "s"
+            case "v": out += "b"
+            case "ñ": out += "ň"
+            case "x": out += "ks"
+            case "w": out += "u"
+            case "ü": out += "u"
+            case "y": out += (p?.isLetter ?? false) || (n?.isLetter ?? false) ? "j" : "i"   // "y" alone = and
+            case "i":
+                // an unstressed i before another vowel glides: bien → bjen, gracias → grasjas
+                if let n = n, vowels.contains(n), n != "i" { out += "j" } else { out += "i" }
+            default: out.append(c)
+            }
+            i += step
+        }
+        out = out.trimmingCharacters(in: .whitespaces)
+        while out.hasSuffix(".") { out.removeLast() }
+        return out
+    }
 }

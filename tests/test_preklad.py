@@ -136,7 +136,7 @@ async def test_czech_ignored_and_own_reply_not_translated():
     await speak(src, 1)                  # česky → nic
     assert g.screens[-1].startswith("ANO 1/3")
     await speak(src, 1)                  # Tomáš přečetl návrh ANO → nabídnou se otázky
-    assert g.screens[-1] == "ZEPTEJ SE 1/3: A tobě se líbí Praha?\n> i a ti te gusta praga"
+    assert g.screens[-1] == "ZEPTEJ SE 1/3: A tobě se líbí Praha?\n> i a ti te gusta praga?"
     await g.press("d")
     assert g.screens[-1].startswith("ZEPTEJ SE 2/3: Jak dlouho tu žiješ?")
     assert len([c for c in llm.calls if "JSON" not in c[0]]) == 1   # překládala se jen 1 věta
@@ -303,8 +303,8 @@ async def test_all_replies_at_once_default():
     await speak(src, 1)
     await asyncio.sleep(0.3)
     assert g.screens[-1] == ("+ Ano, moc.: sí, me gusta mučo\n"
-                             "- Moc ne.: no mučo, la verdad\n"
-                             "? A tobě?: i a ti")
+                             "- Moc ne.: no mučo, la berdad\n"
+                             "? A tobě?: i a ti?")
     n = len(g.screens)
     await asyncio.sleep(0.3)
     assert len(g.screens) == n                         # nic neskáče
@@ -314,3 +314,11 @@ async def test_all_replies_at_once_default():
     # významy zůstávají vždy (bez nich nevím, co říkám) – radši méně možností než bez češtiny
     assert scr.count("? ") >= 2 and ": " in scr
     await t.stop()
+
+
+def test_spanish_pronunciation_by_rules():
+    from g1preklad.ai import pron_es_cs
+    assert pron_es_cs("Tú también eres guapa.") == "tú tambjén eres guapa"   # no Czech word slips in
+    assert pron_es_cs("¿Quieres una cerveza?") == "kjeres una serbesa?"
+    assert pron_es_cs("Muchas gracias, muy bien. ¿Y tú?") == "mučas grasjas, muj bjen. i tú?"
+    assert pron_es_cs("La gente aquí trabaja mucho") == "la chente akí trabacha mučo"

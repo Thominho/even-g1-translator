@@ -225,6 +225,7 @@ REPLY_SYS = (
     "For each add a pronunciation guide written with "
     "{native} spelling conventions, so a {native} speaker reading it naturally sounds right, and "
     "its meaning in {native} (all three must fit on a tiny display). Replies must be natural, polite things a real person would say here.\n"
+    "The pronunciation guide respells exactly the words of \"text\", one by one – it never translates a word or swaps it for a {native} word.\n"
     "The \"meaning\" must sound like a native {native} speaker would naturally say the same thing in this situation – idiomatic and correct, never a word-for-word calque (e.g. Spanish \"¿Qué tal el día?\" is \"How's your day going?\", not \"How is the day?\"). Short (up to 5 words), no full stop at the end.\n"
     "Return ONLY JSON: {{\"replies\": [{{\"kind\": \"yes\", \"text\": \"...\", \"pron\": \"...\", "
     "\"meaning\": \"...\"}}, ...]}}")
@@ -241,11 +242,59 @@ FOLLOWUP_SYS = (
     "Each max 5 words, simple vocabulary, with a pronunciation guide in {native} spelling "
     "conventions and the meaning in {native} (they must fit on a tiny display). Questions must be natural and make sense in this conversation.\n"
     "Perspective: these are questions the USER asks the OTHER person – about them, their plans or the topic. "
+    "The pronunciation guide respells exactly the words of \"text\", one by one – it never translates a word or swaps it for a {native} word.\n"
     "Never a question the other person would ask the user, never about what the user just said about "
     "themselves (if the user says \"I'm tired\", do NOT suggest \"Why are you tired?\"). Don't repeat a question the user just asked.\n"
     "The \"meaning\" must sound like a native {native} speaker would naturally say the same thing in this situation – idiomatic and correct, never a word-for-word calque (e.g. Spanish \"¿Qué tal el día?\" is \"How's your day going?\", not \"How is the day?\"). Short (up to 5 words), no full stop at the end.\n"
     "Return ONLY JSON: {{\"followups\": [[{{\"text\": \"...\", \"pron\": \"...\", \"meaning\": \"...\"}}, "
     "...3 items], ...one list per reply, in the same order]}}")
+
+
+def pron_es_cs(text: str) -> str:
+    """Spanish read with Czech spelling ("¿Quieres una cerveza?" → "kjeres una serbesa?").
+    Spanish spelling is regular, so rules beat the model, which sometimes slips in a Czech word."""
+    vowels, front = set("aeiouáéíóúü"), set("eiéí")
+    s = [c for c in text.lower() if c not in "¿¡"]
+    at = lambda k: s[k] if 0 <= k < len(s) else ""
+    out, i = [], 0
+    while i < len(s):
+        c, n, p = s[i], at(i + 1), at(i - 1)
+        step = 1
+        if c == "c":
+            if n == "h": out.append("č"); step = 2
+            else: out.append("s" if n in front and n else "k")
+        elif c == "q":
+            out.append("k"); step = 2 if n == "u" else 1
+        elif c == "g":
+            if n == "u" and at(i + 2) and at(i + 2) in front: out.append("g"); step = 2
+            elif n == "ü": out.append("gu"); step = 2
+            else: out.append("ch" if n and n in front else "g")
+        elif c == "j": out.append("ch")
+        elif c == "h": pass
+        elif c == "l":
+            if n == "l": out.append("j"); step = 2
+            else: out.append("l")
+        elif c == "r":
+            out.append("r"); step = 2 if n == "r" else 1
+        elif c in "zvñxwü" and c:
+            out.append({"z": "s", "v": "b", "ñ": "ň", "x": "ks", "w": "u", "ü": "u"}[c])
+        elif c == "y":
+            out.append("j" if (p.isalpha() if p else False) or (n.isalpha() if n else False) else "i")
+        elif c == "i":
+            out.append("j" if n and n in vowels and n != "i" else "i")
+        else:
+            out.append(c)
+        i += step
+    return "".join(out).strip().rstrip(".")
+
+
+def respell(replies, native: str, lang: str | None):
+    if native != "Czech" or not (lang or "").startswith("es"):
+        return replies
+    for r in replies:
+        if not any(ch.isdigit() for ch in r.text):
+            r.pron = pron_es_cs(r.text)
+    return replies
 
 
 def _reply_from(d: dict, kind: str = "") -> Reply | None:
@@ -304,7 +353,7 @@ class Interpreter:
             user += "Conversation so far:\n" + "\n".join(context[-8:]) + "\n\n"
         user += f"They just said:\n{turn}"
         sys = REPLY_SYS.format(native=self.native, lang=english_name(lang))
-        return parse_replies(await self.llm.chat(sys, user, 500))
+        return respell(parse_replies(await self.llm.chat(sys, user, 500)), self.native, lang)
 
     async def followups(self, turn: str, lang: str | None, context: list[str],
                         replies: list[Reply]) -> list[list[Reply]]:
@@ -314,4 +363,4 @@ class Interpreter:
         user += f"They just said:\n{turn}\n\nThe user's possible replies:\n"
         user += "\n".join(f"{i + 1}. {r.text}" for i, r in enumerate(replies))
         sys = FOLLOWUP_SYS.format(native=self.native, lang=english_name(lang))
-        return parse_followups(await self.llm.chat(sys, user, 900), len(replies))
+        return [respell(g, self.native, lang) for g in parse_followups(await self.llm.chat(sys, user, 900), len(replies))]

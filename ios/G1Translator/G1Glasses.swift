@@ -127,12 +127,16 @@ final class G1Glasses: NSObject, ObservableObject {
                     case .text(let t):
                         if self.imageOnScreen { await self.leaveImage() }
                         await self.send(t)
+                        self.textOnScreen = true
                     case .image(let bmp, let fallback):
+                        // a text box stays drawn over any later picture → clear the screen first
+                        if self.textOnScreen { await self.leaveImage() }
                         if await self.sendImage(bmp) {
                             self.imageOnScreen = true
                         } else {
                             if self.imageOnScreen { await self.leaveImage() }
                             await self.send(fallback)
+                            self.textOnScreen = true
                         }
                     }
                 }
@@ -148,6 +152,7 @@ final class G1Glasses: NSObject, ObservableObject {
         _ = await write(Data([0x18]), side: "L", waitAck: true, timeoutMs: 800)
         _ = await write(Data([0x18]), side: "R", waitAck: true, timeoutMs: 800)
         imageOnScreen = false
+        textOnScreen = false
         leftImageAt = Date()
         if wantMic {
             lastAudioAt = Date()
@@ -159,6 +164,7 @@ final class G1Glasses: NSObject, ObservableObject {
     /// Picture upload as in the official demo: 0x15 packets (address in the first one), 0x20 end, 0x16 CRC.
     /// A picture stays under later text (text is drawn in a black box over it) → leave the picture first.
     private var imageOnScreen = false
+    private var textOnScreen = false
     private var leftImageAt = Date.distantPast
 
     /// Pause between picture packets – as short as the glasses take (learnt: slower after a failed upload).
@@ -320,7 +326,10 @@ final class G1Glasses: NSObject, ObservableObject {
             }
             startHeartbeat()
             if wantMic { setMic(true) }
-            imageOnScreen = false
+            // The glasses keep the last picture across app restarts and reconnects, and text is drawn
+            // over it – so assume one may be there and clear it before the first text.
+            imageOnScreen = true
+            textOnScreen = true
             if let last = lastContent { enqueue(last) } else if !lastScreen.isEmpty { show(lastScreen) }
         }
     }
