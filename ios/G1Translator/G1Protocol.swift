@@ -13,25 +13,81 @@ enum G1Protocol {
     static let cmdHeartbeat: UInt8 = 0x25
     static let cmdMic: UInt8 = 0x0E
     static let cmdMicData: UInt8 = 0xF1
+    static let cmdExit: UInt8 = 0x18
+    static let cmdBattery: UInt8 = 0x2C
+    /// Sent to each temple right after connecting, as the official demo does on iOS – the glasses
+    /// may ignore everything else until they get it.
+    static let initPacket = Data([0x4D, 0x01])
+    static let batteryQuery = Data([0x2C, 0x01])
     static let rspOK: UInt8 = 0xC9
     static let rspFail: UInt8 = 0xCA
 
     static let screenTextNew: UInt8 = 0x71   // 0x70 = text show, 0x01 = new content
     static let maxChunk = 180
+    /// Longer messages can crash older glasses firmware (seen from 402 bytes on).
+    static let maxTextBytes = 400
     static let linesPerScreen = 5
 
     enum Event: UInt8 {
-        case doubleTap = 0x00, singleTap = 0x01, headUp = 0x02, headDown = 0x03
-        case tripleTap = 0x04, tripleTap2 = 0x05
+        /// A double tap – but also whenever the glasses close the screen themselves (taken off, silent mode).
+        case closed = 0x00
+        case singleTap = 0x01, headUp = 0x02, headDown = 0x03
+        /// A triple tap switches the silent mode (display off) on and off.
+        case silentOn = 0x04, silentOff = 0x05
+        case putOn = 0x06, takenOff = 0x07, inCase = 0x08, inClosedCase = 0x0B
+        /// The next byte is the charge in %.
+        case battery = 0x0A
         case longPress = 0x17, longPressRelease = 0x18
     }
 
-    /// "G1_45_L_92333" -> ("45", "L")
+    // MARK: Settings of the glasses (community documentation, the same bytes the official app sends)
+
+    /// Position of the picture: height 0–8 (8 = the official app's highest step), distance 1–9.
+    /// `preview` shows it on the lenses without saving; without it the glasses remember the position.
+    static func position(height: Int, distance: Int, preview: Bool, seq: UInt8) -> Data {
+        Data([0x26, 0x08, 0x00, seq, 0x02, preview ? 1 : 0,
+              UInt8(8 - min(8, max(0, height))), UInt8(min(9, max(1, distance)))])
+    }
+    static let positionQuery = Data([0x3B])
+
+    static let maxBrightness = 42
+    static func brightness(_ level: Int, auto: Bool) -> Data {
+        Data([0x01, UInt8(min(maxBrightness, max(0, level))), auto ? 1 : 0])
+    }
+    static let brightnessQuery = Data([0x29])
+
+    /// How far to raise the head (degrees) before the glasses report "head up".
+    static func headUpAngle(_ degrees: Int, level: UInt8 = 1) -> Data {
+        Data([0x0B, UInt8(min(60, max(0, degrees))), level])
+    }
+    static let headUpAngleQuery = Data([0x32])
+
+    /// On: the glasses switch the display off when they think they aren't worn (only an estimate).
+    static func wearDetection(_ on: Bool) -> Data { Data([0x27, on ? 1 : 0]) }
+    static let wearDetectionQuery = Data([0x3A])
+
+    /// Did the glasses take the command? The picture checksum and the 0x26 settings answer with the
+    /// result in the sixth byte, everything else in the second one.
+    static func accepted(_ answer: Data) -> Bool {
+        let b = [UInt8](answer)
+        guard let cmd = b.first else { return false }
+        if cmd == 0x16 || cmd == 0x26 { return b.count < 6 || b[5] != rspFail }
+        return b.count < 2 || b[1] != rspFail
+    }
+
+    /// Charge in % from a battery event (F5 0A nn) or the answer to the battery query (2C 66 nn …).
+    static func batteryLevel(_ data: Data) -> Int? {
+        let b = [UInt8](data)
+        guard b.count >= 3, (b[0] == cmdEvent && b[1] == Event.battery.rawValue) || (b[0] == cmdBattery && b[1] != rspFail),
+              (1...100).contains(b[2]) else { return nil }
+        return Int(b[2])
+    }
+
     /// Accepts "G1_45_L_92333", "Even G1_45_L_92333" and similar advertised names.
     /// "Even G1_45_L_92333" -> ("45", "L"). Same rule as the official demo: the side is the "_L_" / "_R_" part,
     /// the channel (pair number) is the part before it.
     static func parseName(_ name: String?) -> (channel: String, side: String)? {
-        guard let name else { return nil }
+        guard let name, name.uppercased().contains("G1") else { return nil }   // other devices also use _L_ / _R_
         let parts = name.split(separator: "_").map { String($0).trimmingCharacters(in: .whitespaces) }
         for i in 1..<max(parts.count, 1) where i < parts.count {
             let side = parts[i].uppercased()
@@ -50,14 +106,46 @@ enum G1Protocol {
     /// 0x4E packets for one screen of text:
     /// cmd, seq, total_pkg, cur_pkg, newscreen, pos_hi, pos_lo, cur_page, max_page, data
     static func textPackets(_ text: String, seq: UInt8, page: Int = 0, totalPages: Int = 1) -> [Data] {
-        let bytes = Array(text.utf8)
-        var chunks: [[UInt8]] = stride(from: 0, to: bytes.count, by: maxChunk).map {
-            Array(bytes[$0..<min($0 + maxChunk, bytes.count)])
-        }
-        if chunks.isEmpty { chunks = [[]] }
+        let chunks = split(limited(safe(text)))
         return chunks.enumerated().map { i, chunk in
             Data([cmdText, seq, UInt8(chunks.count), UInt8(i), screenTextNew, 0, 0,
                   UInt8(page & 0xFF), UInt8(max(1, totalPages) & 0xFF)] + chunk)
+        }
+    }
+
+    /// Pieces of at most `maxChunk` bytes, never cut inside a letter (č, ñ, … take 2 bytes –
+    /// the glasses draw each packet on its own and would show garbage).
+    static func split(_ text: String) -> [[UInt8]] {
+        var chunks: [[UInt8]] = [[]]
+        for scalar in text.unicodeScalars {
+            let bytes = Array(String(scalar).utf8)
+            if chunks[chunks.count - 1].count + bytes.count > maxChunk { chunks.append([]) }
+            chunks[chunks.count - 1] += bytes
+        }
+        return chunks
+    }
+
+    /// The end of the text that still fits into one message (the newest words matter most).
+    static func limited(_ text: String) -> String {
+        guard text.utf8.count > maxTextBytes else { return text }
+        var out = Substring(text)
+        while out.utf8.count > maxTextBytes - 3 { out = out.dropFirst() }
+        return "…" + out
+    }
+
+    /// What the other person says ends up on the glasses, and their firmware runs "#1@"…"#5@" and "#cmd@"
+    /// found in a message as service commands → a space after such a # makes it ordinary text.
+    static func safe(_ text: String) -> String {
+        text.precomposedStringWithCanonicalMapping.replacingOccurrences(of: "#(?=[1-5]@|cmd@)", with: "# ", options: [.regularExpression, .caseInsensitive])
+    }
+
+    /// The same for picture data, where such bytes can only meet by chance: one pixel is switched off.
+    static func safe(pixels: inout [UInt8]) {
+        guard pixels.count > 2 else { return }
+        for i in 0..<(pixels.count - 2) where pixels[i] == 0x23 {
+            let short = (0x31...0x35).contains(pixels[i + 1]) && pixels[i + 2] == 0x40
+            let long = pixels[i...].prefix(5).elementsEqual(Array("#cmd@".utf8))
+            if short || long { pixels[i] |= 0x04 }
         }
     }
 
@@ -185,37 +273,70 @@ enum G1Image {
         var right: String      // pronunciation – always shown in full
     }
 
+    private static let gutter: CGFloat = 8
+    /// Widths of the "meaning" column to choose from – wider when that saves lines.
+    private static func leftWidths(_ fontSize: CGFloat) -> [CGFloat] {
+        let usual = min(250, (178 * fontSize * textScale / 17).rounded())
+        return [usual, min(290, (usual * 1.3).rounded()), min(330, (usual * 1.6).rounded())]
+    }
+
+    private static func lines(_ s: String, _ font: UIFont, _ w: CGFloat) -> Int {
+        let h = NSAttributedString(string: s, attributes: [.font: font])
+            .boundingRect(with: CGSize(width: w, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin], context: nil).height
+        return max(1, Int(ceil(h / font.lineHeight - 0.05)))
+    }
+
+    private struct Plan { var fontSize: CGFloat, leftW: CGFloat, header: String, headerLines: Int, rowLines: [Int], whole: Bool }
+
+    /// Font size and header lines so that everything fits. The whole header is worth a slightly smaller
+    /// font; when it still doesn't fit, its end stays – the question usually comes last.
+    private static func plan(header: String, rows: [Row]) -> Plan {
+        let headerW = CGFloat(width) - 8
+        func fitted(_ fontSize: CGFloat, wholeHeader: Bool) -> Plan? {
+            let f = glassFont(fontSize, .medium), fb = glassFont(fontSize, .bold)
+            let columns = leftWidths(fontSize).map { leftW in
+                (leftW, rows.map { max(min(lines($0.left, fb, leftW), 2), lines($0.right, f, CGFloat(width) - leftW - gutter - 4)) })
+            }
+            let (leftW, rowLines) = columns.min { $0.1.reduce(0, +) < $1.1.reduce(0, +) }!      // the first of equals
+            let rowsH = rowLines.reduce(0) { $0 + CGFloat($1) * f.lineHeight + 5 }
+            let needed = header.isEmpty ? 0 : lines(header, f, headerW)
+            if wholeHeader, needed > 2 { return nil }
+            for h in stride(from: min(2, needed), through: wholeHeader ? needed : min(1, needed), by: -1)
+            where CGFloat(h) * f.lineHeight + (h > 0 ? 4 : 0) + rowsH <= CGFloat(height) {
+                return Plan(fontSize: fontSize, leftW: leftW, header: h == needed ? header : end(of: header, lines: h, f, headerW),
+                            headerLines: h, rowLines: rowLines, whole: h == needed)
+            }
+            return nil
+        }
+        for size in [CGFloat(23), 21, 19, 18, 17, 16, 15] { if let p = fitted(size, wholeHeader: true) { return p } }
+        for size in [CGFloat(17), 16, 15, 14] { if let p = fitted(size, wholeHeader: false) { return p } }
+        let f = glassFont(14, .medium)
+        return Plan(fontSize: 14, leftW: leftWidths(14)[0], header: header.isEmpty ? "" : end(of: header, lines: 1, f, headerW),
+                    headerLines: header.isEmpty ? 0 : 1, rowLines: rows.map { _ in 2 }, whole: header.isEmpty)
+    }
+
+    /// The last words that fit into the given number of lines.
+    private static func end(of text: String, lines n: Int, _ font: UIFont, _ w: CGFloat) -> String {
+        guard lines(text, font, w) > n else { return text }
+        let words = text.split(separator: " ")
+        for drop in 1..<max(2, words.count) {
+            let rest = "…" + words.dropFirst(drop).joined(separator: " ")
+            if lines(rest, font, w) <= n { return rest }
+        }
+        return text
+    }
+
+    /// Does the picture with the replies show the whole header?
+    static func showsWholeHeader(_ header: String, rows: [Row]) -> Bool { plan(header: header, rows: rows).whole }
+
     /// What they said on top, then one row per reply: meaning on the left, the whole sentence to say
-    /// on the right. Fits the space: fewer header lines first, then a smaller font.
+    /// on the right.
     static func table(header: String, rows: [Row]) -> (bmp: Data, preview: UIImage) {
         let size = CGSize(width: width, height: height)
-        let gutter: CGFloat = 8
-        func leftWidth(_ fontSize: CGFloat) -> CGFloat { min(250, (178 * fontSize * textScale / 17).rounded()) }
-
-        func lines(_ s: String, _ font: UIFont, _ w: CGFloat) -> Int {
-            let h = NSAttributedString(string: s, attributes: [.font: font])
-                .boundingRect(with: CGSize(width: w, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin], context: nil).height
-            return max(1, Int(ceil(h / font.lineHeight - 0.05)))
-        }
-        // choose font size and header lines so that everything fits
-        var plan: (fontSize: CGFloat, headerLines: Int, rowLines: [Int])?
-        search: for fontSize in [CGFloat(23), 21, 19, 18, 17, 16, 15, 14] {
-            let f = glassFont(fontSize, .medium)
-            let fb = glassFont(fontSize, .bold)
-            let leftW = leftWidth(fontSize), rightW = size.width - leftW - gutter - 4
-            let rowLines = rows.map { max(min(lines($0.left, fb, leftW), 2), lines($0.right, f, rightW)) }
-            let rowsH = rowLines.reduce(0) { $0 + CGFloat($1) * f.lineHeight + 5 }
-            let maxHeader = header.isEmpty ? 0 : min(2, lines(header, f, size.width - 8))
-            for h in stride(from: maxHeader, through: header.isEmpty ? 0 : 1, by: -1) {
-                if CGFloat(h) * f.lineHeight + (h > 0 ? 4 : 0) + rowsH <= size.height {
-                    plan = (fontSize, h, rowLines); break search
-                }
-            }
-        }
-        let p = plan ?? (14, header.isEmpty ? 0 : 1, rows.map { _ in 2 })
+        let p = plan(header: header, rows: rows)
         let font = glassFont(p.fontSize, .medium)
         let bold = glassFont(p.fontSize, .bold)
-        let leftW = leftWidth(p.fontSize), rightW = size.width - leftW - gutter - 4
+        let leftW = p.leftW, rightW = size.width - leftW - gutter - 4
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -229,7 +350,7 @@ enum G1Image {
             UIColor.white.setStroke()
             var y: CGFloat = 0
             if p.headerLines > 0 {
-                draw(header, font: font, color: .white,
+                draw(p.header, font: font, color: .white,
                      in: CGRect(x: 4, y: 0, width: size.width - 8, height: CGFloat(p.headerLines) * font.lineHeight), maxLines: p.headerLines)
                 y = CGFloat(p.headerLines) * font.lineHeight + 1.5
                 hline(y, 0, size.width)
@@ -378,6 +499,7 @@ enum G1Image {
                 pixels[dst + xb] = byte
             }
         }
+        G1Protocol.safe(pixels: &pixels)
         var d = Data()
         func u16(_ v: Int) { d.append(UInt8(v & 0xFF)); d.append(UInt8((v >> 8) & 0xFF)) }
         func u32(_ v: Int) { for i in 0..<4 { d.append(UInt8((v >> (8 * i)) & 0xFF)) } }

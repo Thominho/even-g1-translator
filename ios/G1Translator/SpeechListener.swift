@@ -17,6 +17,8 @@ final class SpeechListener: ObservableObject {
     @Published private(set) var running = false
     @Published private(set) var error: String?
     @Published private(set) var activeSource: MicSource = .phone
+    /// A phone call or another app has taken the microphone; listening goes on when it is free again.
+    @Published private(set) var interrupted = false
 
     var onPartial: ((String) -> Void)?
     /// A finished sentence + loudness of the glasses microphone while it was spoken (nil = no glasses audio).
@@ -38,6 +40,7 @@ final class SpeechListener: ObservableObject {
     var isSpeaking: Bool { Date().timeIntervalSince(lastVoiceAt) < 0.35 }
 
     private let engine = AVAudioEngine()
+    private var tapped = false
     private var recognizer: SFSpeechRecognizer?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
@@ -61,6 +64,63 @@ final class SpeechListener: ObservableObject {
                                           channels: 1, interleaved: false)!
     /// Used on the audio thread only.
     nonisolated(unsafe) private var converter: AVAudioConverter?
+
+    private var observers: [NSObjectProtocol] = []
+    private var recovery: Task<Void, Never>?
+
+    init() {
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+                let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                let began = raw.flatMap(AVAudioSession.InterruptionType.init) == .began
+                MainActor.assumeIsolated { self?.interruption(began: began) }
+            },
+            // headphones connected or removed: the engine stops by itself and the input format changes
+            center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, !self.engine.isRunning else { return }
+                    self.recoverAudio("audio route changed")
+                }
+            },
+            center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.recoverAudio("audio services restarted") }
+            },
+        ]
+    }
+
+    deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+
+    private func interruption(began: Bool) {
+        guard running else { return }
+        if began {
+            dlog("AUDIO interrupted")
+            interrupted = true
+        }
+        // also after "began": iOS doesn't always announce the end, so keep trying until the microphone is free
+        recoverAudio(began ? "interruption" : "interruption ended")
+    }
+
+    /// Starts the microphone again (after a call, a change of headphones, …), trying until it works.
+    private func recoverAudio(_ why: String) {
+        guard running else { return }
+        recovery?.cancel()
+        recovery = Task {
+            for attempt in 0... {
+                try? await Task.sleep(for: .seconds(attempt == 0 ? 0.3 : 2))
+                guard !Task.isCancelled, running else { return }
+                do {
+                    try startAudio()
+                    dlog("AUDIO running again (\(why))")
+                    interrupted = false
+                    return
+                } catch {
+                    if attempt == 0 { dlog("AUDIO not available (\(why)): \(error.localizedDescription)") }
+                    interrupted = true
+                }
+            }
+        }
+    }
 
     static func requestPermissions() async -> Bool {
         let speech = await withCheckedContinuation { cont in
@@ -87,21 +147,7 @@ final class SpeechListener: ObservableObject {
         }
         recognizer = rec
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .measurement,
-                                    options: [.allowBluetooth, .defaultToSpeaker, .mixWithOthers])
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
-
-            // The iPhone microphone always runs: it is a source in auto/phone mode
-            // and keeps the app alive in the background in glasses mode.
-            let input = engine.inputNode
-            let format = input.outputFormat(forBus: 0)
-            converter = AVAudioConverter(from: format, to: pcmFormat)
-            input.removeTap(onBus: 0)
-            input.installTap(onBus: 0, bufferSize: 2048, format: format,
-                             block: Self.makeTap(self, outFormat: pcmFormat))
-            engine.prepare()
-            try engine.start()
+            try startAudio()
             running = true
             error = nil
             startRecognition()
@@ -112,25 +158,61 @@ final class SpeechListener: ObservableObject {
         }
     }
 
+    private struct NoMicrophone: LocalizedError {
+        var errorDescription: String? { "The microphone isn't available – another app may be using it." }
+    }
+
+    private func startAudio() throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playAndRecord, mode: .measurement,
+                                options: [.allowBluetoothHFP, .defaultToSpeaker, .mixWithOthers])
+        try session.setActive(true, options: .notifyOthersOnDeactivation)
+
+        // The iPhone microphone always runs: it is a source in auto/phone mode
+        // and keeps the app alive in the background in glasses mode.
+        engine.stop()
+        let input = engine.inputNode
+        if tapped { input.removeTap(onBus: 0); tapped = false }
+        let format = input.outputFormat(forBus: 0)
+        // without a free microphone the format is empty and installing a tap would crash the app
+        guard format.sampleRate > 0, format.channelCount > 0 else { throw NoMicrophone() }
+        converter = AVAudioConverter(from: format, to: pcmFormat)
+        input.installTap(onBus: 0, bufferSize: 2048, format: format,
+                         block: Self.makeTap(self, outFormat: pcmFormat))
+        tapped = true
+        engine.prepare()
+        try engine.start()
+    }
+
     func stop() {
+        let wasRunning = running
+        generation += 1                                   // late results belong to the past
+        startCount += 1
+        recovery?.cancel(); recovery = nil
+        endTask?.cancel(); endTask = nil
+        interrupted = false
         sentenceTimer?.cancel()
         task?.cancel(); task = nil
         request?.endAudio(); request = nil
         stopAnalyzer()
-        if engine.isRunning {
-            engine.stop()
-            engine.inputNode.removeTap(onBus: 0)
-        }
+        engine.stop()
+        if tapped { engine.inputNode.removeTap(onBus: 0); tapped = false }
         running = false
+        dictating = false
         current = ""
+        // give the microphone back, so music or a call returns to normal
+        if wasRunning { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
     }
 
     // MARK: - Dictation ("say it in my language")
 
-    /// Switch recognition to the user's own language until `endDictation()`.
-    func beginDictation(localeID: String) {
-        guard running, !dictating,
-              let rec = SFSpeechRecognizer(locale: Locale(identifier: localeID)), rec.isAvailable else { return }
+    /// The previous dictation is still waiting for its last words.
+    private var endTask: Task<Void, Never>?
+
+    /// Switch recognition to the user's own language until `endDictation()`. False = it can't listen now.
+    func beginDictation(localeID: String) -> Bool {
+        if dictating { finishDictation(deliver: false) }          // pressed again right after releasing: start afresh
+        guard running, let rec = SFSpeechRecognizer(locale: Locale(identifier: localeID)), rec.isAvailable else { return false }
         sentenceTimer?.cancel()
         let pending = current.trimmingCharacters(in: .whitespacesAndNewlines)
         task?.cancel(); request?.endAudio()
@@ -141,17 +223,24 @@ final class SpeechListener: ObservableObject {
         glassesVoice = []
         recognizer = rec
         startRecognition()
+        return true
     }
 
     func endDictation() {
         guard dictating else { return }
-        Task {
+        endTask?.cancel()
+        endTask = Task {
             try? await Task.sleep(for: .milliseconds(700))   // let the last words arrive
-            finishDictation()
+            guard !Task.isCancelled else { return }
+            finishDictation(deliver: true)
         }
     }
 
-    private func finishDictation() {
+    /// Back to the conversation without translating what was dictated.
+    func cancelDictation() { finishDictation(deliver: false) }
+
+    private func finishDictation(deliver: Bool) {
+        endTask?.cancel(); endTask = nil
         guard dictating else { return }
         let text = current.trimmingCharacters(in: .whitespacesAndNewlines)
         if !text.isEmpty, let lvl = voiceLevel() { onOwnVoiceSample?(lvl) }
@@ -165,7 +254,7 @@ final class SpeechListener: ObservableObject {
         } else if running {
             startRecognition()
         }
-        if !text.isEmpty { onDictation?(text) }
+        if deliver, !text.isEmpty { onDictation?(text) }
     }
 
     // MARK: - Choosing the better microphone
