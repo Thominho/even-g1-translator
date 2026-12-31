@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+import time
 from typing import Awaitable, Callable
 
 from . import protocol as P
@@ -97,7 +98,14 @@ class BleGlasses(BaseGlasses):
         self.scan_timeout = scan_timeout
         self.channel = channel
         self.clients: dict[str, object] = {}
-        self._acks: dict[str, asyncio.Queue[bytes]] = {"L": asyncio.Queue(), "R": asyncio.Queue()}
+        self._acks: dict[str, asyncio.Queue[bytes]] = {"L": asyncio.Queue(100), "R": asyncio.Queue(100)}
+        self._closing = False
+        self._worn = True
+        self._last_event: dict[P.Event, float] = {}
+        self._tap: asyncio.Task | None = None
+        self._reconnects: dict[str, asyncio.Task] = {}
+        self._mic_on = False
+        self._mic_off_at = 0.0
         self._seq = 0
         self._hb_seq = 0
         self._hb_task: asyncio.Task | None = None
@@ -126,18 +134,74 @@ class BleGlasses(BaseGlasses):
 
         for side in ("L", "R"):
             dev = pair[side]
-            client = BleakClient(dev, disconnected_callback=lambda c, s=side: log.warning(
-                "Stranice %s se odpojila", s))
-            await client.connect()
-            await client.start_notify(P.UART_NOTIFY, self._make_notify(side))
-            self.clients[side] = client
+            loop = asyncio.get_running_loop()
+            self.clients[side] = BleakClient(dev, disconnected_callback=lambda c, s=side: loop.call_soon_threadsafe(
+                self._lost, s))
+            await self._open(side)
             log.info("Připojeno %s: %s", side, getattr(dev, "name", dev))
 
         self._hb_task = asyncio.create_task(self._heartbeat_loop())
 
-    def _make_notify(self, side: str):
-        loop = asyncio.get_running_loop()
+    async def _open(self, side: str) -> None:
+        client = self.clients[side]
+        await client.connect()  # type: ignore[attr-defined]
+        await client.start_notify(P.UART_NOTIFY, self._make_notify(side))  # type: ignore[attr-defined]
+        await self._write_ack(side, P.init())
 
+    def _lost(self, side: str) -> None:
+        """Spojení se stranicí spadlo (třeba dosah) → připojuj ji znovu, dokud se to nepovede."""
+        running = self._reconnects.get(side)
+        if self._closing or (running is not None and not running.done()):
+            return
+        log.warning("Stranice %s se odpojila – připojuji znovu", side)
+        self._reconnects[side] = asyncio.get_running_loop().create_task(self._reconnect(side))
+
+    async def _reconnect(self, side: str, pause: float = 2.0) -> None:
+        while not self._closing:
+            try:
+                await self._open(side)
+                if side == "R" and self._mic_on:
+                    await self.mic(True)        # mikrofon se odpojením vypnul
+            except Exception as e:
+                log.debug("Stranice %s zatím neodpovídá: %s", side, e)
+                await asyncio.sleep(pause)
+                continue
+            log.info("Stranice %s je zpět", side)
+            await self._render()                # co na ní mělo být
+            return
+
+    def _on_event(self, ev: P.GlassesEvent) -> None:
+        """Stejnou událost hlásí obě stranice a „dvojťuk“ přijde i tehdy, když displej zavřou samy brýle
+        (sundané, tichý režim) – pak se opakuje. Dál pustí jen skutečné gesto."""
+        loop = asyncio.get_running_loop()
+        E = P.Event
+        if ev.event in (E.TAKEN_OFF, E.IN_CASE_OPEN, E.IN_CASE_CLOSED):
+            self._worn = False
+            if self._tap is not None:
+                self._tap.cancel()
+        elif ev.event in (E.WORN, E.SINGLE_TAP, E.HEAD_UP, E.LONG_PRESS):
+            self._worn = True
+        if ev.event in (E.DOUBLE_TAP, E.TRIPLE_TAP):
+            now = time.monotonic()
+            gap = now - self._last_event.get(ev.event, float("-inf"))
+            self._last_event[ev.event] = now
+            if gap < 0.4:
+                return
+            if ev.event == E.DOUBLE_TAP:
+                if self._tap is not None:
+                    self._tap.cancel()
+                if self._worn and gap > 2.5:
+                    self._tap = loop.create_task(self._confirm_tap(ev))
+                return
+        loop.create_task(self._dispatch(ev))
+
+    TAP_CONFIRM_S = 1.2
+
+    async def _confirm_tap(self, ev: P.GlassesEvent) -> None:
+        await asyncio.sleep(self.TAP_CONFIRM_S)
+        await self._dispatch(ev)
+
+    def _make_notify(self, side: str):
         def cb(_char, data: bytearray) -> None:
             data = bytes(data)
             if not data:
@@ -150,9 +214,12 @@ class BleGlasses(BaseGlasses):
                 return
             ev = P.parse_event(side, data)
             if ev is not None:
-                loop.create_task(self._dispatch(ev))
+                self._on_event(ev)
                 return
-            self._acks[side].put_nowait(data)
+            q = self._acks[side]
+            if q.full():
+                q.get_nowait()                  # nikdo nečeká na staré odpovědi
+            q.put_nowait(data)
 
         return cb
 
@@ -176,26 +243,50 @@ class BleGlasses(BaseGlasses):
 
     async def _send_page(self, text: str, page: int, total: int) -> None:
         self._seq = (self._seq + 1) & 0xFF
-        for pkt in P.text_packets(text, self._seq, page, total):
-            await self._write_ack("L", pkt)   # nejdřív levá…
-            await self._write_ack("R", pkt)   # …pak pravá
+        try:
+            for pkt in P.text_packets(text, self._seq, page, total):
+                await self._write_ack("L", pkt)   # nejdřív levá…
+                await self._write_ack("R", pkt)   # …pak pravá
+        except Exception as e:
+            if not self._reconnects:
+                raise
+            log.debug("Text se neodeslal (%s) – po připojení se ukáže znovu", e)
+
+    async def clear(self) -> None:
+        async with self._lock:
+            for side in ("L", "R"):
+                await self._write_ack(side, P.clear_screen())
 
     async def mic(self, enable: bool) -> None:
-        await self._write_ack("R", P.mic(enable))
+        self._mic_on = enable
+        async with self._lock:
+            # zapnutí hned po vypnutí brýle ignorují
+            gap = 0.2 - (time.monotonic() - self._mic_off_at)
+            if enable and gap > 0:
+                await asyncio.sleep(gap)
+            await self._write_ack("R", P.mic(enable))
+            if not enable:
+                self._mic_off_at = time.monotonic()
 
     async def _heartbeat_loop(self) -> None:
         while True:
             await asyncio.sleep(self.heartbeat_s)
             self._hb_seq = (self._hb_seq + 1) & 0xFF
-            try:
-                for side in ("L", "R"):
+            for side in ("L", "R"):
+                try:
                     await self._write(side, P.heartbeat(self._hb_seq))
-            except Exception:
-                log.exception("heartbeat selhal")
+                except Exception as e:
+                    log.debug("heartbeat %s selhal: %s", side, e)
 
     async def close(self) -> None:
-        if self._hb_task:
-            self._hb_task.cancel()
+        self._closing = True
+        for t in (self._hb_task, self._tap, *self._reconnects.values()):
+            if t is not None:
+                t.cancel()
+        try:
+            await self.clear()                  # po skončení nenech rozhovor na displeji
+        except Exception as e:
+            log.debug("displej se nepodařilo vyčistit: %s", e)
         for c in self.clients.values():
             try:
                 await c.disconnect()  # type: ignore[attr-defined]
