@@ -30,6 +30,7 @@ RSP_FAIL = 0xCA
 SCREEN_TEXT_NEW = 0x71
 
 MAX_CHUNK = 180          # bezpečná velikost dat v jednom paketu
+MAX_TEXT_BYTES = 400     # delší zpráva umí shodit starší firmware brýlí (pozorováno od 402 bajtů)
 LINES_PER_SCREEN = 5     # podle dema
 
 
@@ -88,6 +89,11 @@ def clear_screen() -> bytes:
     return bytes([CMD_CLEAR])
 
 
+def init() -> bytes:
+    """Pozdrav po připojení (jako oficiální demo) – brýle do té doby nemusí odpovídat."""
+    return bytes([CMD_INIT, 0x01])
+
+
 # ---------------------------------------------------------------- text layout
 
 def _char_width(ch: str) -> float:
@@ -141,14 +147,42 @@ def paginate(lines: list[str], per_page: int = LINES_PER_SCREEN) -> list[list[st
     return [lines[i : i + per_page] for i in range(0, len(lines), per_page)] or [[""]]
 
 
+_SERVICE_RE = re.compile(r"#(?=[1-5]@|cmd@)", re.I)
+
+
+def safe_text(text: str) -> str:
+    """Firmware brýlí spouští '#1@'…'#5@' a '#cmd@' ve zprávě jako servisní příkazy.
+    Text pochází z cizí řeči → mezera za takovým # z něj udělá obyčejný text."""
+    return _SERVICE_RE.sub("# ", unicodedata.normalize("NFC", text))
+
+
+def limit_text(text: str) -> str:
+    """Konec textu, který se vejde do jedné zprávy (nejnovější slova jsou nejdůležitější)."""
+    data = text.encode("utf-8")
+    if len(data) <= MAX_TEXT_BYTES:
+        return text
+    return "…" + data[-(MAX_TEXT_BYTES - 3):].decode("utf-8", "ignore")
+
+
+def split_utf8(data: bytes, size: int = MAX_CHUNK) -> list[bytes]:
+    """Rozdělí data na pakety, ale nikdy uprostřed písmene (č, ñ… mají 2 bajty)."""
+    out = []
+    while len(data) > size:
+        cut = size
+        while cut > 0 and data[cut] & 0xC0 == 0x80:
+            cut -= 1
+        out.append(data[:cut])
+        data = data[cut:]
+    return [*out, data]
+
+
 def text_packets(page_text: str, seq: int, page: int, total_pages: int,
                  screen: int = SCREEN_TEXT_NEW) -> list[bytes]:
     """Pakety 0x4E pro jednu obrazovku textu.
 
     Hlavička: cmd, seq, total_pkg, cur_pkg, newscreen, pos_hi, pos_lo, cur_page, max_page, data
     """
-    data = page_text.encode("utf-8")
-    chunks = [data[i : i + MAX_CHUNK] for i in range(0, len(data), MAX_CHUNK)] or [b""]
+    chunks = split_utf8(limit_text(safe_text(page_text)).encode("utf-8"))
     total = len(chunks)
     out = []
     for i, ch in enumerate(chunks):

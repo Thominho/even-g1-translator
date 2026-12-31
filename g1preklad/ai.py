@@ -7,7 +7,9 @@ import json
 import logging
 import os
 import re
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import wave
@@ -43,11 +45,46 @@ def _env(name: str | None) -> str:
     return v
 
 
+RETRY_DELAYS = (0.4, 1.2)       # čekání před 2. a 3. pokusem – živý rozhovor déle čekat nemůže
+MAX_RETRY_AFTER = 3.0
+
+
+def _send(req: urllib.request.Request, timeout: float = 60) -> dict:
+    """Pošle požadavek; přetížená služba nebo přerušené spojení dostane další pokus."""
+    for delay in (*RETRY_DELAYS, None):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            if delay is None or not (e.code in (408, 409, 429) or e.code >= 500):
+                raise
+            try:
+                wait = float(e.headers.get("retry-after") or 0)
+            except ValueError:
+                wait = 0
+            if wait > MAX_RETRY_AFTER:
+                raise
+            log.warning("služba vrátila %s – zkouším znovu", e.code)
+            time.sleep(max(delay, wait))
+        except (urllib.error.URLError, ConnectionError) as e:
+            if delay is None or isinstance(getattr(e, "reason", None), TimeoutError):
+                raise
+            log.warning("spojení selhalo (%s) – zkouším znovu", e)
+            time.sleep(delay)
+    raise AssertionError("nedosažitelné")
+
+
 def _post_json(url: str, payload: dict, headers: dict, timeout: float = 60) -> dict:
-    req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
-                                 headers={"Content-Type": "application/json", **headers})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read())
+    return _send(urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
+                                        headers={"Content-Type": "application/json", **headers}), timeout)
+
+
+def _base(url: str) -> str:
+    """Adresa služby; mimo tento počítač jen šifrovaně – jde tudy klíč i obsah rozhovoru."""
+    u = urllib.parse.urlparse(url)
+    if u.scheme != "https" and u.hostname not in ("localhost", "127.0.0.1", "::1"):
+        log.warning("base_url %s není https – klíč i rozhovor půjdou sítí nešifrovaně", url)
+    return url.rstrip("/")
 
 
 def _f32(pcm: bytes):
@@ -98,7 +135,7 @@ class OpenAIWhisper:
     def __init__(self, model: str = "whisper-1", api_key_env: str = "OPENAI_API_KEY",
                  base_url: str = "https://api.openai.com/v1"):
         self.model, self.key = model, _env(api_key_env)
-        self.url = base_url.rstrip("/") + "/audio/transcriptions"
+        self.url = _base(base_url) + "/audio/transcriptions"
 
     def _run(self, pcm: bytes, language: str | None) -> Heard:
         bio = io.BytesIO()
@@ -114,8 +151,7 @@ class OpenAIWhisper:
                  f"Content-Type: audio/wav\r\n\r\n").encode() + bio.getvalue() + f"\r\n--{b}--\r\n".encode()
         req = urllib.request.Request(self.url, data=body, method="POST", headers={
             "Authorization": f"Bearer {self.key}", "Content-Type": f"multipart/form-data; boundary={b}"})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            d = json.loads(r.read())
+        d = _send(req)
         lang = (d.get("language") or "").lower()
         return Heard((d.get("text") or "").strip(), _EN_NAMES.get(lang, lang or None))
 
@@ -152,6 +188,8 @@ class AnthropicLLM:
                 "messages": [{"role": "user", "content": user}]}
         if off:
             body["thinking"] = {"type": "disabled"}
+        else:
+            body["output_config"] = {"effort": "low"}   # přemýšlí vždycky → aspoň krátce
         try:
             r = _post_json("https://api.anthropic.com/v1/messages", body,
                            {"x-api-key": self.key, "anthropic-version": "2023-06-01"})
@@ -161,6 +199,8 @@ class AnthropicLLM:
                 self._always_thinks.add(self.model)
                 return self._run(system, user, max_tokens)
             raise RuntimeError(f"Anthropic API {e.code}: {msg[:300]}") from e
+        if r.get("stop_reason") == "refusal":
+            raise RuntimeError("Model tuto větu odmítl přeložit.")
         return "".join(b.get("text", "") for b in r.get("content", [])
                        if b.get("type", "text") == "text").strip()
 
@@ -173,7 +213,7 @@ class OpenAICompat:
 
     def __init__(self, model: str, base_url: str, api_key_env: str | None = None):
         self.model, self.key = model, _env(api_key_env)
-        self.url = base_url.rstrip("/") + "/chat/completions"
+        self.url = _base(base_url) + "/chat/completions"
 
     def _run(self, system: str, user: str, max_tokens: int) -> str:
         r = _post_json(self.url, {"model": self.model, "max_tokens": max_tokens, "messages": [

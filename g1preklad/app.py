@@ -101,9 +101,12 @@ class Translator:
             pcm = await self.queue.get()
             try:
                 await self.handle_segment(pcm)
-            except Exception as e:
+            except Exception:
                 log.exception("chyba při zpracování")
-                await self.g.show(f"{self.L.t('error')}: {e}")
+                try:                                    # podrobnosti patří do logu, ne na brýle
+                    await self.g.show(f"{self.L.t('error')}\n{self.L.t('listening')}")
+                except Exception:
+                    log.exception("chybu se nepodařilo ukázat na brýlích")
             finally:
                 # a segment dropped as noise must not leave the turn without replies
                 if (self.turn_orig and self.queue.empty() and not self.replies
@@ -125,7 +128,8 @@ class Translator:
         if not text or len(_norm(text)) < 2:
             return
         if heard.lang in self.ignore:
-            log.info("[%s] %s – ignoruji (čeština)", heard.lang, text)
+            log.info("[%s] ignoruji (vlastní jazyk)", heard.lang)
+            log.debug("ignorováno: %s", text)
             return
         # the user just read one of the suggestions aloud → don't translate it
         if self.replies:
@@ -310,6 +314,11 @@ class Translator:
         if self._pre is not None and not self._pre[1].done():
             self._pre[1].cancel()
         self._pre = None
+        for t in (self._fu, self._cycle):
+            if t is not None and not t.done():
+                t.cancel()
+        self._fu = None
+        self._cancel_turn_timer()
         self.lang = None
         self.turn_orig, self.turn_cs, self.history = [], [], []
         self.replies, self.showing_replies = [], False
@@ -351,9 +360,7 @@ class Translator:
         await self.g.show(f"{self.L.t('start', lang=self.L.name(self.L.native))}\n{self.L.t('listening')}")
 
     async def stop(self) -> None:
-        self._cancel_turn_timer()
-        if self._cycle is not None:
-            self._cycle.cancel()
+        self.new_conversation()
         for t in self._tasks:
             t.cancel()
         await self.source.stop()

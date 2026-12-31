@@ -2,11 +2,15 @@ import asyncio
 import io
 import json
 import struct
+import urllib.error
 
+import pytest
+
+from g1preklad import ai
 from g1preklad.ai import Heard, Interpreter, parse_replies
 from g1preklad.app import Translator, similar
 from g1preklad.audio import AudioSource
-from g1preklad.glasses import SimGlasses
+from g1preklad.glasses import BleGlasses, SimGlasses
 from g1preklad import protocol as P
 
 
@@ -322,3 +326,147 @@ def test_spanish_pronunciation_by_rules():
     assert pron_es_cs("¿Quieres una cerveza?") == "kjeres una serbesa?"
     assert pron_es_cs("Muchas gracias, muy bien. ¿Y tú?") == "mučas grasjas, muj bjen. i tú?"
     assert pron_es_cs("La gente aquí trabaja mucho") == "la chente akí trabacha mučo"
+
+
+# ------------------------------------------------------------- protokol a spojení
+
+def _joined(packets):
+    return b"".join(p[9:] for p in packets).decode("utf-8")
+
+
+def test_packets_never_cut_a_letter():
+    text = "a" + "řčžš" * 40
+    packets = P.text_packets(text, 1, 0, 1)
+    assert len(packets) > 1 and all(len(p) <= 9 + P.MAX_CHUNK for p in packets)
+    for p in packets:
+        p[9:].decode("utf-8")                 # každý paket je sám o sobě čitelný
+    assert _joined(packets) == text
+
+
+def test_long_text_keeps_the_end_within_the_limit():
+    sent = _joined(P.text_packets(" ".join(f"žluť{i}" for i in range(200)), 1, 0, 1))
+    assert len(sent.encode()) <= P.MAX_TEXT_BYTES and sent.startswith("…") and sent.endswith("žluť199")
+
+
+def test_service_commands_in_speech_are_harmless():
+    assert P.safe_text("a #1@ b #cmd@23") == "a # 1@ b # cmd@23"
+    assert P.safe_text("pokoj #12") == "pokoj #12"
+
+
+class FakeClient:
+    """BLE stranice, která všechno potvrdí."""
+    def __init__(self):
+        self.sent, self.notify, self.fail_connects = [], None, 0
+
+    async def connect(self):
+        if self.fail_connects:
+            self.fail_connects -= 1
+            raise OSError("mimo dosah")
+
+    async def start_notify(self, _uuid, cb):
+        self.notify = cb
+
+    async def write_gatt_char(self, _uuid, data, response=False):
+        self.sent.append(bytes(data))
+        if data[0] != P.CMD_HEARTBEAT:
+            self.notify(None, bytearray([data[0], P.RSP_OK]))
+
+    async def disconnect(self): ...
+
+
+async def connected():
+    g = BleGlasses()
+    g.TAP_CONFIRM_S = 0.05
+    g.clients = {"L": FakeClient(), "R": FakeClient()}
+    seen = []
+    g.on_event(lambda ev: seen.append(ev.event))
+    for side in ("L", "R"):
+        await g._open(side)
+    return g, seen
+
+
+async def test_glasses_are_greeted_and_left_clean():
+    g, _ = await connected()
+    assert all(c.sent == [P.init()] for c in g.clients.values())
+    await g.close()
+    assert all(c.sent[-1] == P.clear_screen() for c in g.clients.values())
+
+
+async def test_screen_closed_by_the_glasses_is_not_a_tap():
+    g, seen = await connected()
+    left, right = g.clients["L"].notify, g.clients["R"].notify
+    left(None, bytearray([0xF5, 0x00])); right(None, bytearray([0xF5, 0x00]))      # skutečný dvojťuk, hlásí obě
+    await asyncio.sleep(0.1)
+    assert seen == [P.Event.DOUBLE_TAP]
+    seen.clear(); g._last_event.clear()
+    right(None, bytearray([0xF5, 0x07])); right(None, bytearray([0xF5, 0x00]))      # sundané brýle zavřely displej
+    await asyncio.sleep(0.1)
+    assert P.Event.DOUBLE_TAP not in seen
+    left(None, bytearray([0xF5, 0x04])); right(None, bytearray([0xF5, 0x04]))      # trojťuk platí jednou
+    await asyncio.sleep(0.05)
+    assert seen.count(P.Event.TRIPLE_TAP) == 1
+
+
+async def test_lost_temple_is_connected_again():
+    g, _ = await connected()
+    await g.show("Ahoj")
+    await g.mic(True)
+    lost = g.clients["R"]
+    lost.sent.clear(); lost.fail_connects = 1
+    await g._reconnect("R", pause=0.01)
+    assert lost.sent[:2] == [P.init(), P.mic(True)] and lost.sent[-1].endswith("Ahoj".encode())
+
+
+# ------------------------------------------------------------------------- API
+
+def _http_error(code, headers=None):
+    return urllib.error.HTTPError("https://x", code, "x", headers or {}, io.BytesIO(b'{"error": {"message": "x"}}'))
+
+
+def _serve(monkeypatch, answers):
+    calls = []
+
+    def urlopen(req, timeout=0):
+        calls.append(json.loads(req.data))
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return io.BytesIO(json.dumps(a).encode())
+    monkeypatch.setattr(ai.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(ai.time, "sleep", lambda s: None)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setattr(ai.AnthropicLLM, "_always_thinks", set())
+    return calls
+
+
+OK = {"stop_reason": "end_turn", "content": [{"type": "text", "text": " Ahoj "}]}
+
+
+def test_busy_api_gets_another_try(monkeypatch):
+    calls = _serve(monkeypatch, [_http_error(529), urllib.error.URLError("reset"), OK])
+    assert ai.AnthropicLLM("m")._run("s", "u", 300) == "Ahoj"
+    assert len(calls) == 3
+
+
+def test_errors_are_not_repeated(monkeypatch):
+    for error in (_http_error(401), _http_error(429, {"retry-after": "60"})):
+        calls = _serve(monkeypatch, [error, OK])
+        with pytest.raises(RuntimeError):
+            ai.AnthropicLLM("m")._run("s", "u", 300)
+        assert len(calls) == 1
+    _serve(monkeypatch, [{"stop_reason": "refusal", "content": []}])
+    with pytest.raises(RuntimeError):
+        ai.AnthropicLLM("m")._run("s", "u", 300)
+
+
+async def test_api_error_details_stay_off_the_glasses():
+    t, g, _, _ = make(items=[("¿Hola, de dónde eres?", "es", 0.9)])
+
+    async def broken(*a, **k):
+        raise RuntimeError("API 401: tajné podrobnosti")
+    t.interp.translate = broken
+    await t.start()
+    t.queue.put_nowait(b"x")
+    await asyncio.sleep(0.1)
+    assert "Chyba" in g.screens[-1] and "401" not in g.screens[-1]
+    await t.stop()
