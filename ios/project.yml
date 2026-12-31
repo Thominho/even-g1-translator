@@ -32,8 +32,20 @@ targets:
         UIRequiresFullScreen: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSMicrophoneUsageDescription: Listens to the conversation so it can be translated.
-        NSSpeechRecognitionUsageDescription: Turns speech into text on your iPhone for translation.
+        NSSpeechRecognitionUsageDescription: Turns speech into text so it can be translated.
         NSBluetoothAlwaysUsageDescription: Connects to your Even Realities G1 glasses to show translations.
         UIBackgroundModes: [audio, bluetooth-central]
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+    scheme:
+      testTargets: [G1TranslatorTests]
+  G1TranslatorTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [G1TranslatorTests]
+    dependencies:
+      - target: G1Translator
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.g1translator.tests
+        GENERATE_INFOPLIST_FILE: YES

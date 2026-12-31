@@ -37,6 +37,12 @@ final class Settings: ObservableObject {
     @Published var learnedAboutMe: String { didSet { d.set(learnedAboutMe, forKey: "learnedAboutMe") } }
     /// iOS 26 on-device recognition (SpeechAnalyzer) when available, else the classic recognizer.
     @Published var newRecognizer: Bool { didSet { d.set(newRecognizer, forKey: "newRecognizer") } }
+    /// Save the log (it contains what was said) to a file – off by default.
+    @Published var keepLog: Bool { didSet { d.set(keepLog, forKey: DebugLog.keepKey); DebugLog.shared.keep(keepLog) } }
+    /// Runs on made-up answers without a key or network (set by the demo in debug builds only).
+    var demo = false
+    var effectiveKey: String { demo ? "demo" : apiKey }
+    var effectiveModel: String { demo ? "demo" : model }
     /// Which reply kinds the user picks and how long they are – suggestions adapt to it.
     private(set) var pickCounts: [String: Int] { didSet { d.set(pickCounts, forKey: "pickCounts") } }
     private(set) var pickWords: Double { didSet { d.set(pickWords, forKey: "pickWords") } }
@@ -65,8 +71,10 @@ final class Settings: ObservableObject {
         goal = d.string(forKey: "goal") ?? ""
         learnedAboutMe = d.string(forKey: "learnedAboutMe") ?? ""
         newRecognizer = d.object(forKey: "newRecognizer") as? Bool ?? true
+        keepLog = d.bool(forKey: DebugLog.keepKey)
         pickCounts = d.dictionary(forKey: "pickCounts") as? [String: Int] ?? [:]
         pickWords = d.object(forKey: "pickWords") as? Double ?? 0
+        if !apiKey.isEmpty { Keychain.save(apiKey, for: "apiKey") }     // keys from earlier versions: this device only
     }
 
     var totalPicks: Int { pickCounts.values.reduce(0, +) }
@@ -111,7 +119,7 @@ final class Settings: ObservableObject {
     /// The conversation language as an ISO code, e.g. "es" from "es-ES".
     var conversationLanguage: String { String(speechLocale.prefix(2)) }
 
-    var isConfigured: Bool { !apiKey.isEmpty && !model.isEmpty }
+    var isConfigured: Bool { !effectiveKey.isEmpty && !effectiveModel.isEmpty }
 
     /// Locales the built-in speech recognizer supports, sorted by name.
     static var speechLocales: [String] {
@@ -127,15 +135,22 @@ final class Settings: ObservableObject {
 enum Keychain {
     private static let service = "g1translator"
 
-    static func save(_ value: String, for key: String) {
+    /// Stays on this device: not in backups, not in iCloud. (Readable while locked – the app works in a pocket.)
+    @discardableResult
+    static func save(_ value: String, for key: String) -> Bool {
         let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                    kSecAttrService as String: service, kSecAttrAccount as String: key]
-        SecItemDelete(base as CFDictionary)
-        guard !value.isEmpty else { return }
-        var add = base
-        add[kSecValueData as String] = Data(value.utf8)
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        SecItemAdd(add as CFDictionary, nil)
+        if value.isEmpty {
+            let status = SecItemDelete(base as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
+        let item: [String: Any] = [kSecValueData as String: Data(value.utf8),
+                                   kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+        var status = SecItemUpdate(base as CFDictionary, item as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(base.merging(item) { $1 } as CFDictionary, nil)
+        }
+        return status == errSecSuccess
     }
 
     static func load(_ key: String) -> String? {

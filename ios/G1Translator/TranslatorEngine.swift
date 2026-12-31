@@ -3,43 +3,72 @@ import UIKit
 import os
 
 /// Timestamped event log – shown in the app (and in the Xcode console) to find delays.
+/// It contains what people said, so it stays in memory unless the user asks to save it.
 @MainActor
 final class DebugLog: ObservableObject {
     static let shared = DebugLog()
+    static let keepKey = "keepLog"
     @Published private(set) var lines: [String] = []
     private let t0 = Date()
     private let logger = Logger(subsystem: "g1translator", category: "app")
-    /// Documents/g1-log.txt – kept between launches (visible in Finder → iPhone → Files).
+    /// Documents/g1-log.txt – only with "Save the log to a file" (visible in Finder → iPhone → Files).
     static let fileURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("g1-log.txt")
     private var handle: FileHandle?
     private let stamp: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm:ss.S"; return f }()
 
     init() {
+        if UserDefaults.standard.bool(forKey: Self.keepKey) { openFile() }
+        add("—— app started ——")
+    }
+
+    /// Save the log between launches?
+    func keep(_ on: Bool) {
+        if on { openFile() } else { try? handle?.close(); handle = nil }
+    }
+
+    private func openFile() {
+        guard handle == nil else { return }
         let fm = FileManager.default
         if let size = (try? fm.attributesOfItem(atPath: Self.fileURL.path))?[.size] as? Int, size > 2_000_000 {
             try? fm.removeItem(at: Self.fileURL)              // keep it small
         }
         if !fm.fileExists(atPath: Self.fileURL.path) { fm.createFile(atPath: Self.fileURL.path, contents: nil) }
+        keepOutOfBackup(Self.fileURL)
         handle = try? FileHandle(forWritingTo: Self.fileURL)
         _ = try? handle?.seekToEnd()
-        add("—— app started ——")
+    }
+
+    func deleteAll() {
+        let saving = handle != nil
+        keep(false)
+        try? FileManager.default.removeItem(at: Self.fileURL)
+        lines = []
+        if saving { openFile() }
     }
 
     func add(_ s: String) {
         let line = String(format: "%6.1f ", Date().timeIntervalSince(t0)) + s
-        logger.notice("\(line, privacy: .public)")
-        if let data = (stamp.string(from: Date()) + " " + s + "\n").data(using: .utf8) { try? handle?.write(contentsOf: data) }
+        logger.notice("\(line, privacy: .private)")
+        if let handle, let data = (stamp.string(from: Date()) + " " + s + "\n").data(using: .utf8) { try? handle.write(contentsOf: data) }
         lines.append(line)
-        if lines.count > 200 { lines.removeFirst(lines.count - 200) }
+        if lines.count > 1000 { lines.removeFirst(lines.count - 800) }
     }
 
-    /// The last part of the saved log (for "Copy log").
+    /// The last part of the log (for "Copy log").
     func recentText(maxBytes: Int = 60_000) -> String {
-        guard let data = try? Data(contentsOf: Self.fileURL) else { return lines.joined(separator: "\n") }
-        return String(decoding: data.suffix(maxBytes), as: UTF8.self)
+        if handle != nil, let data = try? Data(contentsOf: Self.fileURL) { return String(decoding: data.suffix(maxBytes), as: UTF8.self) }
+        return String(lines.joined(separator: "\n").suffix(maxBytes))
     }
 }
+
+/// Conversations don't belong in iCloud or computer backups.
+private func keepOutOfBackup(_ url: URL) {
+    var url = url, values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try? url.setResourceValues(values)
+}
+
 @MainActor func dlog(_ s: String) { DebugLog.shared.add(s) }
 private func short(_ s: String, _ n: Int = 40) -> String {
     let one = s.replacingOccurrences(of: "\n", with: " / ")
@@ -57,11 +86,20 @@ final class PhraseCache {
     }
     private var store = Store()
     private var saveTask: Task<Void, Never>?
-    private let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("phrase-cache.json")
+    private let url: URL
     static let maxWords = 8
 
     init() {
+        let fm = FileManager.default
+        let folder = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        url = folder.appendingPathComponent("phrase-cache.json")
+        // earlier versions kept it in Documents, where other apps could open it
+        let old = fm.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("phrase-cache.json")
+        if fm.fileExists(atPath: old.path) {
+            if fm.fileExists(atPath: url.path) { try? fm.removeItem(at: old) } else { try? fm.moveItem(at: old, to: url) }
+            keepOutOfBackup(url)
+        }
         if let data = try? Data(contentsOf: url), let s = try? JSONDecoder().decode(Store.self, from: data) { store = s }
     }
 
@@ -112,7 +150,14 @@ final class PhraseCache {
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled, let data = try? JSONEncoder().encode(snapshot) else { return }
             try? data.write(to: url, options: .atomic)
+            keepOutOfBackup(url)
         }
+    }
+
+    func deleteAll() {
+        saveTask?.cancel()
+        store = Store()
+        try? FileManager.default.removeItem(at: url)
     }
 }
 
@@ -122,6 +167,7 @@ final class PhraseCache {
 @MainActor
 final class TranslatorEngine: ObservableObject {
     @Published private(set) var running = false
+    @Published private(set) var starting = false
     @Published private(set) var paused = false
     @Published private(set) var screen = ""
     @Published private(set) var status = ""
@@ -129,6 +175,15 @@ final class TranslatorEngine: ObservableObject {
     @Published private(set) var learningVoice = false
     /// Preview of the picture on the glasses (boxes); nil = plain text is shown.
     @Published private(set) var screenImage: UIImage?
+
+    struct Line: Identifiable {
+        let id = UUID()
+        let mine: Bool
+        let text: String
+        let translation: String          // empty = it could not be translated
+    }
+    /// What was said, readable on the phone (in memory only).
+    @Published private(set) var transcript: [Line] = []
 
     let glasses: G1Glasses
     let listener = SpeechListener()
@@ -138,17 +193,20 @@ final class TranslatorEngine: ObservableObject {
     private var lang: Lang { Lang(code: settings.nativeLanguage) }
     private var convLang: String { Lang.englishName(settings.conversationLanguage) }
     private var interpreter: Interpreter {
-        Interpreter(llm: LLMClient(apiKey: settings.apiKey, model: settings.model),
+        Interpreter(llm: LLMClient(apiKey: settings.effectiveKey, model: settings.effectiveModel),
                     native: Lang.englishName(settings.nativeLanguage))
     }
 
     private var turnOrig: [String] = []
     private var turnTr: [String] = []
     private var history: [String] = []
-    private var replies: [Reply] = []
-    private var mode = "reply"                  // "reply" or "ask"
+    /// The suggestions on the glasses right now.
+    @Published private(set) var replies: [Reply] = []
+    private(set) var mode = "reply"             // "reply", "ask", "next" or "say"
+    /// Grows with every new conversation – answers that belong to an earlier one are dropped.
+    private var conversation = 0
     private var headerShown = false
-    private var lastSpeech = Date.distantPast
+    private var lastExchange = Date.distantPast
     private var translateChain: Task<Void, Never>?
     private var pendingOrig: [String] = []
     private var turnTimer: Task<Void, Never>?
@@ -175,6 +233,7 @@ final class TranslatorEngine: ObservableObject {
     private var prefetchCached = false
     /// A question's translation waits a moment – the replies usually follow at once and show it on top.
     private var pendingShow: Task<Void, Never>?
+    private var pendingBody = ""
     /// "What you can say now" towards the goal.
     private var openerTask: Task<Void, Never>?
     /// The last speech activity was the end of a sentence (not a word mid-sentence).
@@ -246,63 +305,127 @@ final class TranslatorEngine: ObservableObject {
         listener.onDictation = { [weak self] text in Task { await self?.sayIt(text) } }
         glasses.onEvent = { [weak self] ev, side in self?.onEvent(ev, side: side) }
         glasses.onAudio = { [weak self] lc3data in
-            guard let self, self.running, !self.paused else { return }
+            guard let self, self.running, !self.paused, !self.demo else { return }
             self.listener.ingest(self.lc3.decode(lc3data), from: .glasses)
         }
     }
 
     // MARK: - Start / stop
 
-    func start() async {
-        if settings.model.isEmpty, !settings.apiKey.isEmpty,
-           let models = try? await LLMClient.listModels(apiKey: settings.apiKey),
-           let def = LLMClient.defaultModel(in: models) {
-            settings.model = def.id
-        }
-        guard settings.isConfigured else { status = "Add your API key and model in Settings."; return }
-        let key = settings.apiKey
-        Task.detached { _ = try? await LLMClient.listModels(apiKey: key) }   // opens the connection early
-        Task { _ = await self.repeatPhrase() }                               // ready for the first tap
-        guard await SpeechListener.requestPermissions() else {
-            status = "Allow microphone and speech recognition in Settings."; return
-        }
-        glasses.charsPerLine = settings.charsPerLine
-        if !glasses.isConnected { glasses.connect() }
+    /// What the listener was started with – a change in Settings starts it again.
+    private struct Setup: Equatable {
+        var locale: String, native: String, mic: MicMode, online: Bool, newRecognizer: Bool
+    }
+    private var setup: Setup {
+        Setup(locale: settings.speechLocale, native: settings.nativeLanguage, mic: settings.mic,
+              online: settings.onlineRecognition, newRecognizer: settings.newRecognizer)
+    }
+    private var usedSetup: Setup?
+
+    /// Starts listening with the current settings; false = it isn't possible (the reason is in `status`).
+    private func listen() -> Bool {
+        usedSetup = setup
+        guard !demo else { return true }
         listener.start(localeID: settings.speechLocale, mode: settings.mic, online: settings.onlineRecognition,
                        newRecognizer: settings.newRecognizer)
-        if let err = listener.error { status = err; return }
+        if let err = listener.error { status = err; return false }
         glasses.setMic(settings.mic != .phone)
+        return true
+    }
+
+    func start() async {
+        guard !running, !starting else { return }          // a second tap while the first one is still starting
+        starting = true
+        defer { starting = false }
+        status = ""
+        if settings.model.isEmpty, !settings.apiKey.isEmpty {
+            do {
+                settings.model = LLMClient.defaultModel(in: try await LLMClient.listModels(apiKey: settings.apiKey))?.id ?? ""
+            } catch { status = error.localizedDescription; return }
+        }
+        guard settings.isConfigured else { status = "Add your API key and model in Settings."; return }
+        let key = settings.effectiveKey
+        Task.detached { _ = try? await LLMClient.listModels(apiKey: key) }   // opens the connection early
+        Task { _ = await self.repeatPhrase() }                               // ready for the first tap
+        if !demo {
+            guard await SpeechListener.requestPermissions() else {
+                status = Self.permissionMessage; return
+            }
+        }
+        glasses.charsPerLine = settings.charsPerLine
+        if !glasses.isConnected, !demo { glasses.connect() }
+        guard listen() else { return }
         running = true
         paused = false
-        status = ""
+        transcript = []
         UIApplication.shared.isIdleTimerDisabled = true
         newConversation()
         show("\(lang.t("start", lang: lang.name(settings.nativeLanguage)))\n\(lang.t("listening"))")
         offerOpeners()
     }
+    static let permissionMessage = "Allow microphone and speech recognition in Settings."
 
+    /// Everything ends at once: nothing may keep listening or appear on the glasses afterwards.
     func stop() {
-        glasses.setMic(false)
+        testing = false
+        cancelSay()
         listener.stop()
-        cancelTurnTimer()
+        newConversation()
+        closing?.cancel()
         running = false
+        paused = false
+        learningVoice = false
+        glasses.setMic(false)
+        glasses.clear()
+        screen = ""; screenImage = nil
         UIApplication.shared.isIdleTimerDisabled = false
     }
 
-    func togglePause() {
-        paused.toggle()
-        if paused {
+    func togglePause() { setPaused(!paused) }
+
+    private func setPaused(_ on: Bool) {
+        guard running, on != paused else { return }
+        if on {
+            cancelSay()
+            cancelTurnTimer()
+            pendingShow?.cancel(); pendingShow = nil
+            sayingTimer?.cancel(); saying = nil
+            openerTask?.cancel(); openerTask = nil
+            paused = true
             glasses.setMic(false)
             listener.stop()
+            show(lang.t("paused"))
         } else {
-            listener.start(localeID: settings.speechLocale, mode: settings.mic, online: settings.onlineRecognition,
-                           newRecognizer: settings.newRecognizer)
-            glasses.setMic(settings.mic != .phone)
+            guard listen() else { return }
+            paused = false
+            status = ""
+            restoreScreen()
         }
-        show(paused ? lang.t("paused") : lang.t("listening"))
+    }
+
+    /// Settings were closed: use a new language or microphone right away.
+    func settingsChanged() {
+        glasses.charsPerLine = settings.charsPerLine
+        guard running, let used = usedSetup, used != setup else { return }
+        cancelSay()
+        let newLanguage = used.locale != settings.speechLocale || used.native != settings.nativeLanguage
+        if newLanguage { newConversation() }
+        guard !paused else { return }                      // the rest happens when it goes on
+        guard listen() else { stop(); status = listener.error ?? status; return }
+        if newLanguage { show(lang.t("listening")); offerOpeners() }
+    }
+
+    /// Back to what belongs on the glasses after a message.
+    private func restoreScreen() {
+        if !replies.isEmpty { showReplies() }
+        else if !turnTr.isEmpty { show(turnBody()) }
+        else { show(lang.t("listening")) }
     }
 
     func newConversation() {
+        conversation += 1
+        translateChain = nil; pendingOrig = []
+        cancelTurnTimer()
         turnOrig = []; turnTr = []; history = []; replies = []
         saying = nil; sayingTimer?.cancel()
         mode = "reply"; headerShown = false; summary = ""
@@ -317,8 +440,10 @@ final class TranslatorEngine: ObservableObject {
 
     /// "New conversation" button / double tap: clean start (with suggestions towards the goal).
     func restartConversation() {
+        cancelSay()
         newConversation()
-        guard running else { return }
+        transcript = []
+        guard running, !paused else { return }
         show("\(lang.t("new"))\n\(lang.t("listening"))")
         offerOpeners()
     }
@@ -356,16 +481,28 @@ final class TranslatorEngine: ObservableObject {
         G1Image.boldText = settings.boldText
     }
 
-    /// A sample screen so the user can tune text size / bold while wearing the glasses.
+    /// Sample suggestions to tune the text size with – in Settings and, when connected, on the glasses.
+    private var sample: (text: String, bmp: Data, preview: UIImage) {
+        applyStyle()
+        let cs = lang.code == "cs"
+        let head = "¿Qué tal? Hace buen tiempo hoy, ¿verdad?"
+        let rows = [("+ Sí, claro", cs ? "sí, kláro" : "see, KLAH-ro"), ("- No, gracias", cs ? "no, grasjas" : "no, GRAH-syas"),
+                    ("? ¿Y tú?", cs ? "i tú?" : "ee TOO?")].prefix(settings.replyCount)
+        let (bmp, preview) = G1Image.table(header: head, rows: rows.map { G1Image.Row(left: $0.0, right: $0.1) })
+        return (head + "\n" + rows.map { "\($0.0): \($0.1)" }.joined(separator: "\n"), bmp, preview)
+    }
+    var samplePreview: UIImage { sample.preview }
+
     func showSample() {
         guard glasses.isConnected else { return }
-        mode = "reply"
-        replies = [
-            Reply(kind: "yes", text: "Sí, claro", pron: lang.code == "cs" ? "sí, kláro" : "see, KLAH-ro", meaning: "+"),
-            Reply(kind: "no", text: "No, gracias", pron: lang.code == "cs" ? "no, grasjas" : "no, GRAH-syas", meaning: "-"),
-        ].map { Reply(kind: $0.kind, text: $0.text, pron: $0.pron, meaning: $0.text) }
-        lastTurnText = "Hola, ¿cómo estás? / Ahoj, jak se máš?"
-        showReplies()
+        let s = sample
+        if settings.boxes { glasses.showImage(s.bmp, fallback: s.text) } else { glasses.show(s.text) }
+        guard running, !paused else { return }
+        let before = screen
+        Task {                                     // a conversation is going on → don't leave the sample there
+            try? await Task.sleep(for: .seconds(6))
+            if self.running, !self.paused, !self.dictating, self.screen == before { self.restoreScreen() }
+        }
     }
 
     private func show(_ text: String) {
@@ -414,6 +551,7 @@ final class TranslatorEngine: ObservableObject {
         show(lang.t("calib"))
         let level = await listener.measureVoice(seconds: 4)
         learningVoice = false
+        guard running, !paused else { return }
         if let level {
             settings.ownVoiceLevel = Double(level)
             dlog(String(format: "VOICE calibrated %.4f", level))
@@ -433,8 +571,8 @@ final class TranslatorEngine: ObservableObject {
         if !own { lastHeard = text }
         dlog("SENT \(short(text)) " + (level.map { String(format: "lvl %.4f", $0) } ?? "lvl –") + (own ? " ME" : ""))
         activityIsSentenceEnd = true
+        forgetOldConversation()
         speechActivity()
-        if Date().timeIntervalSince(lastSpeech) > 90 { newConversation() }
         // the draft of the same sentence (it may differ in punctuation or a misheard letter)
         let draftKey = drafts.keys.first { $0 == text } ?? drafts.keys.first { sameText($0, text) }
         let draft = draftKey.flatMap { drafts.removeValue(forKey: $0) }
@@ -473,7 +611,7 @@ final class TranslatorEngine: ObservableObject {
         // they speak again while the user's reply was still on screen → the reply is done
         if let said = saying {
             saying = nil; sayingTimer?.cancel()
-            history.append("Me: \(said.text)")
+            noteMine(said)
             startNewTurn()
             followups?.cancel(); followups = nil
         }
@@ -494,11 +632,30 @@ final class TranslatorEngine: ObservableObject {
         } else {
             job = Task { try await interp.translate(text, lang: l, context: context, background: bg, suggestions: shown) }
         }
-        let previous = translateChain
+        let previous = translateChain, id = conversation
         translateChain = Task {
             await previous?.value
-            await self.applyTranslation(text, job: job, started: started)
+            await self.applyTranslation(text, job: job, started: started, conversation: id)
         }
+    }
+
+    /// Nobody has talked for a while and nothing waits for an answer → what comes next is a new conversation.
+    private func forgetOldConversation() {
+        guard !history.isEmpty, replies.isEmpty, saying == nil, pendingOrig.isEmpty,
+              Date().timeIntervalSince(lastExchange) > 90 else { return }
+        dlog("long quiet → a new conversation")
+        newConversation()
+    }
+
+    private func note(_ line: Line) {
+        transcript.append(line)
+        if transcript.count > 60 { transcript.removeFirst(transcript.count - 60) }
+    }
+
+    private func noteMine(_ said: Reply) {
+        lastExchange = Date()
+        history.append("Me: \(said.text)")
+        note(Line(mine: true, text: said.text, translation: said.meaning))
     }
 
     private var contextLines: [String] { Array(history.suffix(8)) }
@@ -587,14 +744,17 @@ final class TranslatorEngine: ObservableObject {
         return body
     }
 
-    private func applyTranslation(_ text: String, job: Task<String?, Error>, started: Date) async {
-        defer { if let i = pendingOrig.firstIndex(of: text) { pendingOrig.remove(at: i) } }
+    private func applyTranslation(_ text: String, job: Task<String?, Error>, started: Date, conversation id: Int) async {
+        let result = await job.result
+        guard id == conversation, running else { return }          // stopped or a new conversation meanwhile
+        if let i = pendingOrig.firstIndex(of: text) { pendingOrig.remove(at: i) }
         let translated: String?
-        do {
-            translated = try await job.value
-        } catch {
+        switch result {
+        case .success(let t): translated = t
+        case .failure(let error):
+            guard !(error is CancellationError) else { return }
             dlog("TRANSLATE ERROR \(error.localizedDescription)")
-            status = error.localizedDescription
+            notTranslated(text, error)
             return
         }
         dlog(String(format: "TR %.1fs ", Date().timeIntervalSince(started)) + short(translated ?? "– (noise)"))
@@ -610,7 +770,14 @@ final class TranslatorEngine: ObservableObject {
         openerTask?.cancel(); openerTask = nil
         // replies were on screen for a while and nobody answered → this is a new turn
         if !repliesTurn.isEmpty, Date().timeIntervalSince(repliesShownAt) > 12 { startNewTurn() }
-        lastSpeech = Date()
+        lastExchange = Date()
+        note(Line(mine: false, text: text, translation: tr))
+        if dictating {
+            // the user is just saying their answer – keep their screen, remember what was said
+            history.append("They: \(text) (\(tr))")
+            turnOrig.append(text); turnTr.append(tr)
+            return
+        }
         replies = []; mode = "reply"
         followups?.cancel(); followups = nil
         turnOrig.append(text)
@@ -620,12 +787,15 @@ final class TranslatorEngine: ObservableObject {
         if turnTr.count >= 1 { headerShown = true }
         pendingShow?.cancel(); pendingShow = nil
         let words = turnTr.joined(separator: " ").split(separator: " ").count
+        guard !paused else { return }
         if settings.boxes, settings.replies, text.hasSuffix("?"), turnTr.joined(separator: " ").count <= 120 {
             // a question: the replies usually come right away with the translation on top → one picture
             let shownAt = repliesShownAt
+            pendingBody = body
             pendingShow = Task {
                 try? await Task.sleep(for: .milliseconds(700))
                 guard !Task.isCancelled, self.repliesShownAt == shownAt else { return }
+                self.pendingShow = nil
                 self.showTranslation(body, words: words)
             }
         } else {
@@ -633,6 +803,16 @@ final class TranslatorEngine: ObservableObject {
         }
         status = ""
         if settings.replies { startPrefetch() }
+    }
+
+    /// The translation failed: the glasses show at least what was said, the phone says why.
+    private func notTranslated(_ text: String, _ error: Error) {
+        status = error.localizedDescription
+        lastExchange = Date()
+        history.append("They: \(text)")
+        note(Line(mine: false, text: text, translation: ""))
+        guard !paused, !dictating, saying == nil else { return }
+        show("\(lang.t("failed")):\n\(text)")
     }
 
     private func showTranslation(_ body: String, words: Int) {
@@ -653,6 +833,7 @@ final class TranslatorEngine: ObservableObject {
     /// A word mid-sentence (not the end of a sentence).
     private func partialActivity() {
         activityIsSentenceEnd = false
+        forgetOldConversation()
         speechActivity()
     }
 
@@ -678,11 +859,24 @@ final class TranslatorEngine: ObservableObject {
         sayingActivity()
     }
 
+    /// A suggestion tapped on the phone: big on the glasses, ready to be read out.
+    func pick(_ reply: Reply) {
+        guard running, !paused, !dictating, replies.contains(reply) else { return }
+        dlog("PICKED on the phone: " + short(reply.text))
+        cancelTurnTimer()
+        pendingShow?.cancel(); pendingShow = nil
+        openerTask?.cancel(); openerTask = nil
+        saying = reply
+        sayingSince = Date()
+        showReplies(highlight: reply)
+        sayingActivity(quiet: 12)              // time to start reading; the words heard take over from there
+    }
+
     /// Words are still coming → wait until the user has finished the sentence.
-    private func sayingActivity() {
+    private func sayingActivity(quiet: Double = 1.4) {
         sayingTimer?.cancel()
         sayingTimer = Task {
-            try? await Task.sleep(for: .seconds(1.4))
+            try? await Task.sleep(for: .seconds(quiet))
             guard !Task.isCancelled, let said = self.saying else { return }
             let shown = Date().timeIntervalSince(self.sayingSince)
             if shown < 2.5 { try? await Task.sleep(for: .seconds(2.5 - shown)) }
@@ -742,7 +936,7 @@ final class TranslatorEngine: ObservableObject {
     private func turnEnded() async {
         // wait until the last sentence is translated (slow speakers: it may still be on its way)
         await translateChain?.value
-        guard !Task.isCancelled, settings.replies, !turnOrig.isEmpty else {
+        guard !Task.isCancelled, running, !paused, !dictating, settings.replies, !turnOrig.isEmpty else {
             dlog("turn end skipped (cancelled: \(Task.isCancelled), nothing translated: \(turnOrig.isEmpty))")
             return
         }
@@ -750,13 +944,17 @@ final class TranslatorEngine: ObservableObject {
         guard turn != repliesTurn else { return }          // these replies are already on screen
         if prefetch == nil || !sameText(prefetch!.turn, turn) { startPrefetch() }
         guard let pre = prefetch else { return }
-        let fromCache = prefetchCached
+        let fromCache = prefetchCached, id = conversation
+        // they said another sentence, the user started to answer, a pause… → these replies aren't needed now
+        func current() -> Bool {
+            id == conversation && running && !paused && !dictating && saying == nil && turn == turnOrig.joined(separator: " ")
+        }
 
         var result = ReplySet(gist: "", items: [])
         var failure: Error?
         do { result = try await pre.task.value } catch { failure = error; dlog("REPLIES ERROR \(error.localizedDescription)") }
         // they said another sentence meanwhile → the next pause brings replies for the whole turn
-        guard turn == turnOrig.joined(separator: " "), turn != repliesTurn, saying == nil, !dictating else {
+        guard current(), turn != repliesTurn else {
             dlog("replies dropped – the turn went on")
             return
         }
@@ -769,7 +967,7 @@ final class TranslatorEngine: ObservableObject {
                                                        translated: turnTr.joined(separator: " "), style: styleHint)
             }
             catch { failure = error }
-            guard turn == turnOrig.joined(separator: " "), saying == nil, !dictating else { return }
+            guard current() else { return }
         }
         guard !result.items.isEmpty else {
             dlog("NO REPLIES")
@@ -785,12 +983,19 @@ final class TranslatorEngine: ObservableObject {
             result.items.insert(result.items.remove(at: i), at: 0)
         }
         // leave the translation on screen long enough to read it – unless the replies show all of it on top
-        let headerHoldsAll = settings.boxes && turnTr.joined(separator: " ").count <= 120
+        applyStyle()
+        let translation = turnTr.joined(separator: " ")
+        let headerHoldsAll = settings.boxes && Self.ending(translation, max: 120) == translation
+            && G1Image.showsWholeHeader(translation, rows: rows(Array(result.items.prefix(settings.replyCount)), mode: "reply"))
+        if !headerHoldsAll, pendingShow != nil {
+            pendingShow?.cancel(); pendingShow = nil
+            showTranslation(pendingBody, words: translation.split(separator: " ").count)
+        }
         let minRead = min(2.5, max(1.0, Double(lastTranslationWords) * 0.15))
         let seen = Date().timeIntervalSince(lastTranslationAt)
         if !headerHoldsAll, seen < minRead {
             try? await Task.sleep(for: .seconds(minRead - seen))
-            guard turn == turnOrig.joined(separator: " "), saying == nil, !dictating else { return }
+            guard current() else { return }
         }
         pendingShow?.cancel(); pendingShow = nil
 
@@ -810,9 +1015,9 @@ final class TranslatorEngine: ObservableObject {
 
     /// Keeps a 1–2 sentence summary of the conversation for later translations (in the background).
     private func updateSummary() {
-        let interp = interpreter, recent = Array(history.suffix(10)), old = summary
+        let interp = interpreter, recent = Array(history.suffix(10)), old = summary, id = conversation
         Task {
-            guard let r = try? await interp.summarize(previous: old, recent: recent) else { return }
+            guard let r = try? await interp.summarize(previous: old, recent: recent), id == self.conversation else { return }
             if !r.summary.isEmpty {
                 self.summary = r.summary
                 dlog("SUMMARY \(short(r.summary, 90))")
@@ -826,24 +1031,28 @@ final class TranslatorEngine: ObservableObject {
 
     /// The user said a suggestion. After an answer, offer questions to ask back.
     private func userSaid(_ said: Reply) async {
-        history.append("Me: \(said.text)")
+        noteMine(said)
         if mode == "reply" { settings.recordPick(kind: said.kind, words: said.text.split(separator: " ").count) }
         startNewTurn()
         var questions: [Reply] = []
         // asked something themselves → the other person answers next, no questions to offer
         let askedSomething = said.text.contains("?")
-        if mode == "reply", !askedSomething, let fu = followups, let idx = replies.firstIndex(of: said) {
-            if let all = try? await fu.value, idx < all.count { questions = Array(all[idx].prefix(settings.replyCount)) }
-        }
+        let prepared = mode == "reply" && !askedSomething ? followups : nil
+        let idx = replies.firstIndex(of: said) ?? 0
         followups = nil
         replies = []; mode = "reply"
         show(lang.t("listening"))
+        let id = conversation
+        if let prepared, let all = try? await prepared.value, idx < all.count {
+            questions = Array(all[idx].prefix(settings.replyCount))
+        }
         let hasGoal = !settings.goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard !questions.isEmpty || (hasGoal && !askedSomething) else { return }
         // usually the other person goes on talking – offer questions only if it goes quiet
         let since = Date()
         try? await Task.sleep(for: .seconds(4))
-        guard running, !paused, lastActivityAt < since, turnOrig.isEmpty, replies.isEmpty, saying == nil else { return }
+        guard id == conversation, running, !paused, !dictating, lastActivityAt < since,
+              turnOrig.isEmpty, pendingOrig.isEmpty, replies.isEmpty, saying == nil else { return }
         if questions.isEmpty {
             dlog("quiet after the answer → next step towards the goal")
             offerOpeners()
@@ -905,10 +1114,18 @@ final class TranslatorEngine: ObservableObject {
         return "…" + cut
     }
 
+    /// The replies as rows of the picture: what it means on the left, how to say it on the right.
+    private func rows(_ items: [Reply], mode: String) -> [G1Image.Row] {
+        items.map { r in
+            let sign = Self.signs[mode == "reply" || mode == "say" ? r.kind : mode] ?? "•"
+            return G1Image.Row(left: "\(sign) \(r.meaning.isEmpty ? r.text : r.meaning)", right: r.pron.isEmpty ? r.text : r.pron)
+        }
+    }
+    private static let signs = ["yes": "+", "no": "-", "question": "?", "other": "•", "ask": "?", "say": ">", "next": ">"]
+
     /// Replies / questions: clear boxes in a picture (more room), or the text layout.
     private func showReplies(highlight: Reply? = nil) {
         applyStyle()
-        let signs = ["yes": "+", "no": "-", "question": "?", "other": "•", "ask": "?", "say": ">", "next": ">"]
         if let r = highlight {
             // the reply being said, big
             let say = r.pron.isEmpty ? r.text : r.pron
@@ -926,12 +1143,8 @@ final class TranslatorEngine: ObservableObject {
         guard settings.boxes else { show(text); return }
         let header = mode == "ask" ? lang.t("ask") : mode == "say" ? lang.t("say") : mode == "next" ? lang.t("next")
             : Self.ending(lastTurnText, max: 120)
-        let rows = replies.prefix(settings.replyCount).map { r -> G1Image.Row in
-            let sign = signs[mode == "ask" ? "ask" : mode == "next" ? "next" : r.kind] ?? "•"
-            let left = r.meaning.isEmpty ? "\(sign) \(r.text)" : "\(sign) \(r.meaning)"
-            return G1Image.Row(left: left, right: r.pron.isEmpty ? r.text : r.pron)
-        }
-        let (bmp, preview) = G1Image.table(header: header, rows: Array(rows))
+        let rows = rows(Array(replies.prefix(settings.replyCount)), mode: mode)
+        let (bmp, preview) = G1Image.table(header: header, rows: rows)
         dlog("SHOW table \(rows.count) " + short(header, 40))
         saveTestScreen(text: text, image: preview)
         screen = text
@@ -961,7 +1174,7 @@ final class TranslatorEngine: ObservableObject {
     private func hear(_ sentence: String, level: Float?) async {
         let words = sentence.split(separator: " ").map(String.init)
         var partial = ""
-        for (i, w) in words.enumerated() {
+        for (i, w) in words.enumerated() where testing {
             partial = partial.isEmpty ? w : partial + " " + w
             partialActivity()
             try? await Task.sleep(for: .milliseconds(280))
@@ -970,13 +1183,14 @@ final class TranslatorEngine: ObservableObject {
         try? await Task.sleep(for: .milliseconds(350))
         onStable(sentence, level: level)
         try? await Task.sleep(for: .milliseconds(sentence.hasSuffix("?") || sentence.hasSuffix(".") ? 150 : 650))
+        guard testing else { return }
         dlog("TEST heard: \(sentence)")
         onSentence(sentence, level: level)
     }
 
     private func waitFor(_ seconds: Double, _ condition: () -> Bool) async -> Double? {
         let t = Date()
-        while Date().timeIntervalSince(t) < seconds {
+        while testing, Date().timeIntervalSince(t) < seconds {
             if condition() { return Date().timeIntervalSince(t) }
             try? await Task.sleep(for: .milliseconds(100))
         }
@@ -1000,6 +1214,7 @@ final class TranslatorEngine: ObservableObject {
             dlog(ok ? "TEST ✓ \(what)" : "TEST ✗ \(what)")
             if !ok { fails.append(what) }
         }
+        func stopped() -> Bool { if !testing { dlog("TEST ===== stopped =====") }; return !testing }
         func repliesShown(after t: Date) -> Bool { mode == "reply" && !replies.isEmpty && repliesShownAt > t }
         dlog("TEST ===== start (own voice \(me == nil ? "not learned" : "learned")) =====")
 
@@ -1012,6 +1227,7 @@ final class TranslatorEngine: ObservableObject {
         dlog("TEST replies: " + replies.map { "\($0.kind): \($0.text) = \($0.meaning)" }.joined(separator: " | "))
         try? await Task.sleep(for: .seconds(2))
 
+        guard !stopped() else { return }
         // 2. the user reads the first reply in two parts
         if let pick = replies.first {
             let words = pick.text.split(separator: " ").map(String.init)
@@ -1028,6 +1244,7 @@ final class TranslatorEngine: ObservableObject {
         }
         try? await Task.sleep(for: .seconds(2))
 
+        guard !stopped() else { return }
         // 3. several sentences / two questions in one turn
         t = Date()
         await hear("Yo estoy bien.", level: them)
@@ -1042,6 +1259,7 @@ final class TranslatorEngine: ObservableObject {
         dlog("TEST replies: " + replies.map { "\($0.kind): \($0.text) = \($0.meaning)" }.joined(separator: " | "))
         try? await Task.sleep(for: .seconds(2))
 
+        guard !stopped() else { return }
         // 4. the user reads the second reply in one go
         if replies.count > 1 {
             let pick = replies[1]
@@ -1051,12 +1269,14 @@ final class TranslatorEngine: ObservableObject {
         }
         try? await Task.sleep(for: .seconds(2))
 
+        guard !stopped() else { return }
         // 5. a mumble – nothing should change
         let before = screen
         await hear("eh", level: them)
         try? await Task.sleep(for: .seconds(2.5))
         check(turnOrig.isEmpty && screen == before, "5 a mumble is ignored")
 
+        guard !stopped() else { return }
         // 6. the other person goes on, then says goodbye
         t = Date()
         await hear("Vale, no pasa nada. Otro día entonces.", level: them)
@@ -1067,8 +1287,9 @@ final class TranslatorEngine: ObservableObject {
         check(r6 != nil, String(format: "6 replies to a goodbye (%.1fs after they stopped)", Date().timeIntervalSince(end6)))
         dlog("TEST replies: " + replies.map { "\($0.kind): \($0.text) = \($0.meaning)" }.joined(separator: " | "))
 
+        guard !stopped() else { return }
         dlog("TEST ===== done: \(fails.isEmpty ? "all OK" : "\(fails.count) failed: " + fails.joined(separator: "; ")) – \(testScreens) screens saved =====")
-        status = fails.isEmpty ? "Test OK" : "Test: \(fails.count) problem(s) – see Log"
+        status = fails.isEmpty ? "Test finished – everything works." : "Test finished with problems – see the log."
     }
 
     // MARK: - "Could you repeat that more slowly?"
@@ -1098,7 +1319,8 @@ final class TranslatorEngine: ObservableObject {
     /// One tap: the polite "please repeat more slowly" big on the glasses, ready to be read out.
     func askToRepeat() async {
         guard running, !paused, !dictating else { return }
-        guard let r = await repeatPhrase() else { return }
+        guard let r = await repeatPhrase() else { status = "Could not translate – try it again."; return }
+        guard running, !paused, !dictating else { return }
         dlog("REPEAT SLOWLY " + short(r.text))
         startNewTurn()                       // what they say next is the repeated turn
         cancelTurnTimer()
@@ -1112,14 +1334,25 @@ final class TranslatorEngine: ObservableObject {
     /// Hold (left TouchBar or the button in the app): the user speaks in their own language.
     private var sayGuard: Task<Void, Never>?
     private var dictationArrived = false
+    /// Grows with every dictation – a late translation of an earlier one is dropped.
+    private var sayID = 0
 
     func startSay() {
-        guard running, !paused, !dictating else { return }
+        guard running, !paused, !dictating, !learningVoice else { return }
         dlog("SAY IT – listening in my language")
+        sayID += 1
         dictating = true
         dictationArrived = false
+        guard demo || listener.beginDictation(localeID: Lang.speechLocale(settings.nativeLanguage)) else {
+            dictating = false
+            status = "Speech recognition isn't available for your language right now."
+            restoreScreen()                          // holding the TouchBar opened the glasses' own screen
+            return
+        }
         cancelTurnTimer()
-        listener.beginDictation(localeID: Lang.speechLocale(settings.nativeLanguage))
+        pendingShow?.cancel(); pendingShow = nil
+        openerTask?.cancel(); openerTask = nil
+        sayingTimer?.cancel(); saying = nil
         show("\(lang.t("say")):\n\(lang.t("speak"))")
         // the glasses allow 30 s of holding; never stay stuck in dictation
         sayGuard?.cancel()
@@ -1137,50 +1370,119 @@ final class TranslatorEngine: ObservableObject {
         dictating = false
         listener.endDictation()
         // nothing understood → back to what was there
+        let id = sayID
         Task {
             try? await Task.sleep(for: .seconds(1.6))
-            guard !self.dictationArrived, !self.dictating, self.running else { return }
+            guard id == self.sayID, !self.dictationArrived, !self.dictating, self.running, !self.paused else { return }
             dlog("SAY IT – nothing heard")
-            if self.replies.isEmpty { self.show(self.lang.t("listening")) } else { self.showReplies() }
+            self.restoreScreen()
         }
     }
 
+    /// Ends dictation without translating (pause, stop, a new conversation).
+    private func cancelSay() {
+        sayID += 1
+        sayGuard?.cancel()
+        dictating = false
+        listener.cancelDictation()
+    }
+
     private func sayIt(_ text: String) async {
+        let id = sayID, talk = conversation
+        func current() -> Bool { id == sayID && talk == conversation && running && !paused && !dictating }
+        guard current() else { return }
         dictationArrived = true
+        lastExchange = Date()
         show("\(lang.t("say")): \(text)\n…")
         do {
             let r = try await interpreter.sayIt(text, lang: convLang, context: history, background: background)
+            guard current() else { return }
             replies = [r]; mode = "say"
+            repliesShownAt = Date()
             followups?.cancel(); followups = nil
             gist = ""
+            status = ""
             showReplies()
         } catch {
+            guard current() else { return }
             status = error.localizedDescription
+            show("\(lang.t("failed")):\n\(text)")
         }
     }
 
     // MARK: - Optional TouchBar
 
+    private var closing: Task<Void, Never>?
+    /// The glasses are on the head, as far as they can tell.
+    private var worn = true
+    /// Paused by a triple tap on the glasses (not by the button in the app).
+    private var silentSince: Date?
+    private var closedAt = Date.distantPast
+
     private func onEvent(_ ev: G1Protocol.Event, side: String) {
         dlog("EVENT \(ev) \(side)")
+        guard running else { return }
         switch ev {
-        case .tripleTap: togglePause()
-        case .doubleTap:
-            if !replies.isEmpty {
-                replies = []
-                show(lang.t("listening"))
-            } else {
-                restartConversation()
-            }
+        case .silentOn:
+            // a triple tap switches the display off → pause (some versions send the same code to go on)
+            closing?.cancel()
+            if paused, silentSince.map({ Date().timeIntervalSince($0) > 1.5 }) == true { silentSince = nil; setPaused(false) }
+            else if !paused { silentSince = Date(); setPaused(true) }
+        case .silentOff:
+            silentSince = nil
+            setPaused(false)
+        case .closed:
+            screenClosed()
+        case .takenOff, .inCase, .inClosedCase:
+            worn = false
+            closing?.cancel()                        // that's why the screen closed – nobody tapped
+        case .putOn:
+            worn = true
+            if !paused { glasses.redraw() }          // what was there before they were taken off
         case .longPress where side == "L":
+            worn = true
             startSay()
         case .longPressRelease:
             stopSay()
         case .singleTap:
+            worn = true
             Task { await askToRepeat() }
         case .headUp:
-            if !replies.isEmpty { showingTranslation = false; showReplies() }
+            worn = true
+            if !paused, !dictating, saying == nil, !replies.isEmpty { showingTranslation = false; showReplies() }
         default: break
         }
     }
+
+    /// The same code means a double tap, but also that the glasses closed the screen themselves (taken off,
+    /// silent mode) – then it repeats every second or comes with the reason. So wait a moment before
+    /// throwing suggestions or the whole conversation away.
+    private func screenClosed() {
+        let now = Date(), gap = now.timeIntervalSince(closedAt)
+        closedAt = now
+        guard !paused, worn, gap > 0.4 else { return }                     // the other temple says the same
+        closing?.cancel()
+        guard gap > 2.5 else { return }                              // it repeats → not a tap
+        closing = Task {
+            try? await Task.sleep(for: .seconds(1.2))
+            guard !Task.isCancelled, self.running, !self.paused, !self.dictating else { return }
+            if self.replies.isEmpty { self.restartConversation(); return }
+            self.replies = []; self.mode = "reply"
+            self.saying = nil; self.sayingTimer?.cancel()
+            self.show(self.lang.t("listening"))
+        }
+    }
+
+    // MARK: - Saved data
+
+    /// Deletes everything the app has kept from conversations on this iPhone.
+    func deleteSavedConversations() {
+        DebugLog.shared.deleteAll()
+        cache.deleteAll()
+        transcript = []
+        try? FileManager.default.removeItem(at: Self.testDir)
+    }
+
+    /// The scripted demo runs without a microphone, glasses or network (debug builds only).
+    private var demo: Bool { settings.demo }
 }

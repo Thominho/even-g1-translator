@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Reply suggestions + a few words on what they answer.
 struct ReplySet: Codable {
@@ -18,46 +19,102 @@ struct LLMClient {
     var apiKey: String
     var model: String
 
-    /// Models that refuse `thinking: disabled` (they always think) – learnt at runtime.
-    nonisolated(unsafe) private static var alwaysThinks: Set<String> = []
+    typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
+
+    /// Conversations are never cached on disk (ephemeral session).
+    private static let session = URLSession(configuration: .ephemeral)
+    private static let liveTransport: Transport = { try await session.data(for: $0) }
+    private static let transport = OSAllocatedUnfairLock<Transport>(initialState: liveTransport)
+
+    /// Replaces the network in tests (nil = the real API).
+    static func setTransport(_ t: Transport?) { transport.withLock { $0 = t ?? liveTransport } }
+
+    /// Models that refuse `thinking: disabled` (they always think) – learnt at runtime and remembered,
+    /// so the first sentence of the next conversation doesn't pay for finding out again.
+    private static let thinkingKey = "alwaysThinkingModels"
+    private static func alwaysThinks(_ model: String) -> Bool {
+        UserDefaults.standard.stringArray(forKey: thinkingKey)?.contains(model) ?? false
+    }
+    private static func rememberThinks(_ model: String) {
+        let known = UserDefaults.standard.stringArray(forKey: thinkingKey) ?? []
+        if !known.contains(model) { UserDefaults.standard.set(Array((known + [model]).suffix(20)), forKey: thinkingKey) }
+    }
 
     func chat(system: String, user: String, maxTokens: Int = 400) async throws -> String {
         guard !apiKey.isEmpty, !model.isEmpty else { throw LLMError.notConfigured }
         // Newer models think by default; thinking tokens count against max_tokens and add seconds.
-        // Short live replies don't need it → switch it off where the model allows that.
-        let thinkingOff = !Self.alwaysThinks.contains(model)
+        // Short live replies don't need it → switch it off, or keep it short where the model always thinks.
+        let thinkingOff = !Self.alwaysThinks(model)
         var body: [String: Any] = [
             "model": model, "system": system,
             "max_tokens": thinkingOff ? maxTokens : max(maxTokens * 4, 4000),
             "messages": [["role": "user", "content": user]],
         ]
-        if thinkingOff { body["thinking"] = ["type": "disabled"] }
+        if thinkingOff { body["thinking"] = ["type": "disabled"] } else { body["output_config"] = ["effort": "low"] }
 
-        var req = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
+        var req = Self.request("messages", apiKey: apiKey, timeout: thinkingOff ? 15 : 30)
         req.httpMethod = "POST"
-        req.timeoutInterval = 30
         req.setValue("application/json", forHTTPHeaderField: "content-type")
-        req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-        req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
-            let msg = ((json?["error"] as? [String: Any])?["message"] as? String) ?? "HTTP error"
-            if thinkingOff, (resp as? HTTPURLResponse)?.statusCode == 400, msg.lowercased().contains("thinking") {
-                Self.alwaysThinks.insert(model)             // this model can't switch thinking off
-                return try await chat(system: system, user: user, maxTokens: maxTokens)
-            }
-            throw LLMError.api(msg)
+        let json: [String: Any]
+        do {
+            json = try await Self.send(req)
+        } catch LLMError.api(let status, let msg) where thinkingOff && status == 400 && msg.lowercased().contains("thinking") {
+            Self.rememberThinks(model)                      // this model can't switch thinking off
+            return try await chat(system: system, user: user, maxTokens: maxTokens)
         }
+        // a declined request is a normal answer without usable text – it must not look like silence
+        if json["stop_reason"] as? String == "refusal" { throw LLMError.refused }
         // read text blocks by type (thinking blocks may come first)
-        let blocks = json?["content"] as? [[String: Any]] ?? []
+        let blocks = json["content"] as? [[String: Any]] ?? []
         let text = blocks.filter { ($0["type"] as? String) == "text" }
             .compactMap { $0["text"] as? String }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty {
-            await dlog("API: no text, stop_reason \(json?["stop_reason"] as? String ?? "?")")
+            await dlog("API: no text, stop_reason \(json["stop_reason"] as? String ?? "?")")
         }
         return text
+    }
+
+    private static func request(_ path: String, apiKey: String, timeout: TimeInterval) -> URLRequest {
+        var req = URLRequest(url: URL(string: "https://api.anthropic.com/v1/\(path)")!)
+        req.timeoutInterval = timeout
+        req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        return req
+    }
+
+    /// Waits before the 2nd and 3rd try – a live conversation can't wait any longer.
+    private static let retryDelays: [Double] = [0.4, 1.2]
+    private static let longestRetryAfter = 3.0
+
+    /// Sends the request; a busy service or a dropped connection gets another try.
+    private static func send(_ req: URLRequest) async throws -> [String: Any] {
+        let go = transport.withLock { $0 }
+        for attempt in 0... {
+            var delay = attempt < retryDelays.count ? retryDelays[attempt] : nil
+            let failure: LLMError
+            do {
+                let (data, resp) = try await go(req)
+                let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                let http = resp as? HTTPURLResponse
+                let status = http?.statusCode ?? 0
+                if status == 200, let json { return json }
+                failure = LLMError(status: status, message: (json?["error"] as? [String: Any])?["message"] as? String)
+                if failure != .busy { delay = nil }
+                if let wait = http?.value(forHTTPHeaderField: "retry-after").flatMap(Double.init), let d = delay {
+                    delay = wait > longestRetryAfter ? nil : max(d, wait)
+                }
+            } catch let e as URLError {
+                if e.code == .cancelled { throw CancellationError() }
+                failure = .offline
+                // a connection lost mid-way usually works at once the next time; no signal at all doesn't
+                if ![.networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed].contains(e.code) { delay = nil }
+            }
+            guard let delay else { throw failure }
+            await dlog("API \(failure) – trying again")
+            try await Task.sleep(for: .seconds(delay))
+        }
+        throw LLMError.busy          // not reached
     }
 
     struct Model: Identifiable, Hashable {
@@ -68,17 +125,8 @@ struct LLMClient {
     /// Models available for this API key, newest first (GET /v1/models).
     static func listModels(apiKey: String) async throws -> [Model] {
         guard !apiKey.isEmpty else { throw LLMError.notConfigured }
-        var req = URLRequest(url: URL(string: "https://api.anthropic.com/v1/models?limit=100")!)
-        req.timeoutInterval = 20
-        req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-        req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
-            let msg = ((json?["error"] as? [String: Any])?["message"] as? String) ?? "Could not load models"
-            throw LLMError.api(msg)
-        }
-        let items = json?["data"] as? [[String: Any]] ?? []
+        let json = try await send(request("models?limit=100", apiKey: apiKey, timeout: 15))
+        let items = json["data"] as? [[String: Any]] ?? []
         return items.compactMap { d in
             guard let id = d["id"] as? String else { return nil }
             return Model(id: id, name: (d["display_name"] as? String) ?? id)
@@ -90,12 +138,34 @@ struct LLMClient {
         models.first { $0.id.lowercased().contains("haiku") } ?? models.first
     }
 
-    enum LLMError: LocalizedError {
-        case notConfigured, api(String)
+    /// What went wrong, in words the user can act on (the texts are keys in UIStrings).
+    enum LLMError: LocalizedError, Equatable {
+        case notConfigured, invalidKey, noCredit, busy, offline, refused, unknownModel, unreadable
+        case api(Int, String)
+
+        init(status: Int, message: String?) {
+            let msg = message ?? "HTTP \(status)"
+            switch status {
+            case 401: self = .invalidKey
+            case 402: self = .noCredit
+            case 400, 403: self = msg.lowercased().contains("credit balance") ? .noCredit : .api(status, msg)
+            case 404: self = .unknownModel
+            case 408, 409, 429, 500...599: self = .busy
+            default: self = .api(status, msg)
+            }
+        }
+
         var errorDescription: String? {
             switch self {
             case .notConfigured: return "Add your API key and model in Settings."
-            case .api(let m): return m
+            case .invalidKey: return "The API key isn't valid – check it in Settings."
+            case .noCredit: return "Your API credit has run out – top it up with your API provider."
+            case .busy: return "The translation service is busy – try again in a moment."
+            case .offline: return "No connection to the translation service – check the internet."
+            case .refused: return "The model declined to translate this sentence."
+            case .unknownModel: return "This model isn't available – choose another one in Settings."
+            case .unreadable: return "Could not translate – try it again."
+            case .api(_, let m): return m
             }
         }
     }
@@ -306,7 +376,7 @@ struct Interpreter {
         if let d = (Self.parse(raw) as? [String: Any]) ?? Self.items(Self.parse(raw), key: "").first,
            let r = Self.reply(d, kind: "say") { return respell(r, lang: lang) }
         await dlog("SAY RAW: " + String(raw.prefix(200)).replacingOccurrences(of: "\n", with: " "))
-        throw LLMClient.LLMError.api("Could not translate")
+        throw LLMClient.LLMError.unreadable
     }
 
     /// Spanish is spelled regularly, so for Czech speakers the pronunciation is made by rules –
