@@ -45,7 +45,22 @@ The phone screen mirrors what the glasses show. The app keeps working with the s
 
 - App interface: English by default; Czech, Slovak, German, Spanish, French, Italian, Portuguese, Polish and Dutch in Settings → App language.
 
+- **Glasses** (Settings, once they are connected): picture height and distance with a live preview, brightness,
+  head-up angle and switching off when not worn. These commands come from community documentation of the G1,
+  not from the official demo.
+
 - iOS speech recognition needs the conversation language chosen in advance (no automatic detection).
 - Your own speech in your native language is filtered out by the translation step.
 - Microphone: the **G1 glasses** by default (your iPhone can stay in your pocket), or iPhone / AirPods – switch in Settings. The G1 audio (LC3) is decoded with Google liblc3 (Apache 2.0, `G1Translator/lc3`).
+- The conversation log stays in memory; Settings → Privacy can save it to a file or delete everything saved.
 - Not yet tested on real hardware – if something doesn't work, please open an issue.
+
+## Development
+
+Run the app without glasses, microphone or API key (Debug build, made-up conversation):
+
+```bash
+xcrun simctl launch booted com.example.g1translator -demo
+```
+
+Tests: **Product → Test** in Xcode (`G1TranslatorTests`).

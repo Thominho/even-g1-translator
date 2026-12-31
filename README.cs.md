@@ -92,6 +92,7 @@ zvolte svůj iPhone a klikněte na **▶ Run**. V iPhonu důvěřujte vývojář
 | API klíč | Z [Anthropic Console](https://console.anthropic.com); seznam modelů se načte sám, předvybraný je Claude Haiku |
 | Mikrofon | **Automaticky** (lepší z brýlí a iPhonu), brýle G1, nebo iPhone / AirPods |
 | Přesnější rozpoznávání (online) | Rozpoznávání na serverech Applu – v hluku přesnější, potřebuje internet |
+| Brýle | Výška a vzdálenost obrazu, jas, úhel zvednutí hlavy (po připojení brýlí) |
 
 Pak **zavřete aplikaci Even Realities** (G1 přijme vždy jen jedno připojení), nasaďte brýle a klepněte na **Spustit**.
 
@@ -142,7 +143,7 @@ pro úplný offline). Viz [`config.example.toml`](config.example.toml).
 | Překlad, odpovědi | Claude API (Claude Haiku) | Zlomky haléře až haléře za větu |
 | Úplně offline (Mac) | Whisper + [Ollama](https://ollama.com) | Zdarma, nižší kvalita |
 
-Do API jde jen text – zvuk se nikam neukládá. API klíč je uložený v Klíčence iOS.
+Do API jde jen text – zvuk se nikam neukládá. API klíč je uložený v Klíčence iOS. Online rozpoznávání posílá zvuk společnosti Apple; používá se i na začátku rozhovoru a při „Říct to svým jazykem“. Záznam rozhovoru se ukládá do souboru, jen když to zapnete.
 
 ## Řešení potíží
 
@@ -152,6 +153,7 @@ Do API jde jen text – zvuk se nikam neukládá. API klíč je uložený v Klí
 | Mluvčímu není rozumět | Mikrofon → *Automaticky* nebo *iPhone*, zapněte *Přesnější rozpoznávání (online)* |
 | Návrhy přichází moc brzo / pozdě | Upravte *Pauzu před odpověďmi* |
 | Divné zalomení řádků | Upravte *Znaků na řádek* |
+| Obraz je moc vysoko, nízko nebo rozmazaný | *Nastavení → Brýle* – výška a vzdálenost obrazu |
 | Aplikace po týdnu přestala fungovat | Limit obyčejného Apple ID – v Xcode znovu klikněte na ▶ Run |
 
 > **Stav projektu:** první verze – sestavuje se a běží v iPhonu; testování s brýlemi v běžném provozu pokračuje.

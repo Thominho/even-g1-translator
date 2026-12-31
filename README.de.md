@@ -88,12 +88,13 @@ Ihr iPhone auswählen und **▶ Run** drücken. Auf dem iPhone dem Entwicklerzer
 
 | Einstellung | |
 |---|---|
-| Sie sprechen | Gesprächssprache (die iOS-Erkennung braucht sie im Voraus) |
+| Gegenüber spricht | Gesprächssprache (die iOS-Erkennung braucht sie im Voraus) |
 | Ihre Sprache | Übersetzungen, Aussprache und Brillenanzeige |
 | App-Sprache | Sprache der Oberfläche – standardmäßig Englisch, 10 Sprachen |
 | API-Schlüssel | Aus der [Anthropic Console](https://console.anthropic.com); die Modellliste lädt automatisch, Claude Haiku ist vorausgewählt |
 | Mikrofon | **Automatisch (besser)** (das bessere von Brille und iPhone), G1-Brille oder iPhone / AirPods |
 | Bessere Erkennung (online) | Server-Erkennung von Apple – genauer bei Lärm, braucht Internet |
+| Brille | Bildhöhe und Bildabstand, Helligkeit, Winkel beim Kopfheben (sobald die Brille verbunden ist) |
 
 Dann **die Even-Realities-App schließen** (die G1 akzeptiert nur eine Verbindung), Brille aufsetzen und auf **Starten** tippen.
 
@@ -144,7 +145,7 @@ für komplett offline). Siehe [`config.example.toml`](config.example.toml).
 | Übersetzung, Antworten | Claude API (Claude Haiku) | Bruchteile eines Cents pro Satz |
 | Komplett offline (Mac) | Whisper + [Ollama](https://ollama.com) | Kostenlos, geringere Qualität |
 
-An die API wird nur Text gesendet – es wird kein Audio gespeichert. Der API-Schlüssel liegt im iOS-Schlüsselbund.
+An die API wird nur Text gesendet – es wird kein Audio gespeichert. Der API-Schlüssel liegt im iOS-Schlüsselbund. Die Online-Erkennung sendet den Ton an Apple; sie wird auch am Gesprächsbeginn und für „In meiner Sprache sagen“ genutzt. Das Gesprächsprotokoll wird nur auf Wunsch in einer Datei gespeichert.
 
 ## Fehlerbehebung
 
@@ -154,6 +155,7 @@ An die API wird nur Text gesendet – es wird kein Audio gespeichert. Der API-Sc
 | Person schlecht verständlich | Mikrofon → *Automatisch (besser)* oder *iPhone / AirPods*, *Bessere Erkennung (online)* einschalten |
 | Vorschläge zu früh / zu spät | *Pause vor Antworten* anpassen |
 | Zeilen brechen seltsam um | *Zeichen pro Zeile* anpassen |
+| Bild zu hoch, zu tief oder unscharf | *Einstellungen → Brille* – Bildhöhe und Bildabstand |
 | App läuft nach einer Woche nicht mehr | Grenze der kostenlosen Apple-ID – in Xcode erneut ▶ Run drücken |
 
 > **Status:** frühe Version – lässt sich bauen und läuft auf dem iPhone; Tests mit echter Brille im Alltag laufen.

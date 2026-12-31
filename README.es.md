@@ -94,6 +94,7 @@ selecciona tu iPhone y pulsa **▶ Run**. En el iPhone, confía en el certificad
 | Clave API | De la [Anthropic Console](https://console.anthropic.com); la lista de modelos se carga sola, Claude Haiku preseleccionado |
 | Micrófono | **Automático (el mejor)** (el mejor entre gafas e iPhone), Gafas G1 o iPhone / AirPods |
 | Mejor reconocimiento (en línea) | Reconocimiento en servidores de Apple – más preciso con ruido, necesita internet |
+| Gafas | Altura y distancia de la imagen, brillo, ángulo al levantar la cabeza (con las gafas conectadas) |
 
 Después **cierra la app de Even Realities** (las G1 aceptan una sola conexión), ponte las gafas y toca **Iniciar**.
 
@@ -144,7 +145,7 @@ para uso totalmente offline). Consulta [`config.example.toml`](config.example.to
 | Traducción, respuestas | API de Claude (Claude Haiku) | Fracciones de céntimo por frase |
 | Totalmente offline (Mac) | Whisper + [Ollama](https://ollama.com) | Gratis, menor calidad |
 
-A la API solo se envía texto – no se guarda audio. La clave de API se guarda en el Llavero de iOS.
+A la API solo se envía texto – no se guarda audio. La clave de API se guarda en el Llavero de iOS. El reconocimiento en línea envía el sonido a Apple; también se usa al inicio de una conversación y en «Decirlo en mi idioma». El registro de la conversación solo se guarda en un archivo si lo activas.
 
 ## Solución de problemas
 
@@ -154,6 +155,7 @@ A la API solo se envía texto – no se guarda audio. La clave de API se guarda 
 | Cuesta entender a la persona | Micrófono → *Automático (el mejor)* o *iPhone / AirPods*, activa *Mejor reconocimiento (en línea)* |
 | Sugerencias demasiado pronto / tarde | Ajusta *Pausa antes de respuestas* |
 | Las líneas se cortan raro | Ajusta *Caracteres por línea* |
+| Imagen demasiado alta, baja o borrosa | *Ajustes → Gafas* – altura y distancia de la imagen |
 | La app dejó de funcionar tras una semana | Límite del Apple ID gratuito – pulsa ▶ Run en Xcode otra vez |
 
 > **Estado:** versión temprana – compila y funciona en el iPhone; las pruebas con gafas reales en el día a día están en curso.

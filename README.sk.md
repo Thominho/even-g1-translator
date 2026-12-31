@@ -94,6 +94,7 @@ vyberte svoj iPhone a stlačte **▶ Run**. V iPhone dôverujte certifikátu vý
 | API kľúč | Z [Anthropic Console](https://console.anthropic.com); zoznam modelov sa načíta sám, predvolený je Claude Haiku |
 | Mikrofón | **Automaticky (lepší)** (lepší z okuliarov a iPhonu), Okuliare G1 alebo iPhone / AirPods |
 | Presnejšie rozpoznávanie (online) | Serverové rozpoznávanie Apple – presnejšie v hluku, potrebuje internet |
+| Okuliare | Výška a vzdialenosť obrazu, jas, uhol zdvihnutia hlavy (po pripojení okuliarov) |
 
 Potom **zatvorte aplikáciu Even Realities** (G1 prijíma len jedno pripojenie naraz), nasaďte si okuliare a ťuknite na **Spustiť**.
 
@@ -144,7 +145,7 @@ pre úplne offline použitie). Pozrite [`config.example.toml`](config.example.to
 | Preklad, odpovede | Claude API (Claude Haiku) | Zlomky centu za vetu |
 | Úplne offline (Mac) | Whisper + [Ollama](https://ollama.com) | Zadarmo, nižšia kvalita |
 
-Do API sa posiela len text – zvuk sa neukladá. API kľúč je uložený v Keychaine iOS.
+Do API sa posiela len text – zvuk sa neukladá. API kľúč je uložený v Keychaine iOS. Online rozpoznávanie posiela zvuk spoločnosti Apple; používa sa aj na začiatku rozhovoru a pri „Povedať to svojím jazykom“. Záznam rozhovoru sa ukladá do súboru, len keď to zapnete.
 
 ## Riešenie problémov
 
@@ -154,6 +155,7 @@ Do API sa posiela len text – zvuk sa neukladá. API kľúč je uložený v Key
 | Hovoriacemu je zle rozumieť | Mikrofón → *Automaticky (lepší)* alebo *iPhone / AirPods*, zapnite *Presnejšie rozpoznávanie (online)* |
 | Návrhy príliš skoro / neskoro | Upravte *Pauza pred odpoveďami* |
 | Riadky sa zalamujú divne | Upravte *Znakov na riadok* |
+| Obraz je príliš vysoko, nízko alebo rozmazaný | *Nastavenia → Okuliare* – výška a vzdialenosť obrazu |
 | Aplikácia po týždni prestala fungovať | Limit bezplatného Apple ID – v Xcode znova stlačte ▶ Run |
 
 > **Stav:** skorá verzia – zostaví sa a beží v iPhone; testovanie so skutočnými okuliarmi v bežnom používaní prebieha.

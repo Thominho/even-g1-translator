@@ -93,6 +93,7 @@ selecione seu iPhone e pressione **▶ Run**. No iPhone, confie no certificado d
 | Chave de API | Da [Anthropic Console](https://console.anthropic.com); a lista de modelos carrega sozinha, Claude Haiku pré-selecionado |
 | Microfone | **Automático (o melhor)** (o melhor entre óculos e iPhone), Óculos G1 ou iPhone / AirPods |
 | Melhor reconhecimento (online) | Reconhecimento nos servidores da Apple – mais preciso com ruído, precisa de internet |
+| Óculos | Altura e distância da imagem, brilho, ângulo ao levantar a cabeça (com os óculos conectados) |
 
 Depois **feche o app da Even Realities** (os G1 aceitam uma conexão por vez), coloque os óculos e toque em **Iniciar**.
 
@@ -143,7 +144,7 @@ para uso totalmente offline). Veja [`config.example.toml`](config.example.toml).
 | Tradução, respostas | API do Claude (Claude Haiku) | Frações de centavo por frase |
 | Totalmente offline (Mac) | Whisper + [Ollama](https://ollama.com) | Grátis, qualidade menor |
 
-Apenas texto é enviado à API – nenhum áudio é armazenado. A chave da API fica no Porta-chaves do iOS.
+Apenas texto é enviado à API – nenhum áudio é armazenado. A chave da API fica no Porta-chaves do iOS. O reconhecimento online envia o som à Apple; também é usado no início da conversa e em “Dizer no meu idioma”. O registro da conversa só é salvo em arquivo se você ativar.
 
 ## Solução de problemas
 
@@ -153,6 +154,7 @@ Apenas texto é enviado à API – nenhum áudio é armazenado. A chave da API f
 | Difícil entender a pessoa | Microfone → *Automático (o melhor)* ou *iPhone / AirPods*, ative *Melhor reconhecimento (online)* |
 | Sugestões cedo / tarde demais | Ajuste *Pausa antes das respostas* |
 | Quebras de linha estranhas | Ajuste *Caracteres por linha* |
+| Imagem muito alta, baixa ou embaçada | *Ajustes → Óculos* – altura e distância da imagem |
 | O app parou de funcionar após uma semana | Limite do Apple ID gratuito – pressione ▶ Run no Xcode de novo |
 
 > **Status:** versão inicial – compila e roda no iPhone; os testes com óculos reais no dia a dia estão em andamento.
