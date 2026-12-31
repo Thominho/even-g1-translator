@@ -94,6 +94,7 @@ sélectionnez votre iPhone et appuyez sur **▶ Run**. Sur l'iPhone, faites conf
 | Clé API | Depuis l'[Anthropic Console](https://console.anthropic.com) ; la liste des modèles se charge seule, Claude Haiku présélectionné |
 | Micro | **Automatique (le meilleur)** (le meilleur des lunettes et de l'iPhone), Lunettes G1 ou iPhone / AirPods |
 | Meilleure reconnaissance (en ligne) | Reconnaissance sur les serveurs d'Apple – plus précise dans le bruit, nécessite internet |
+| Lunettes | Hauteur et distance de l'image, luminosité, angle de tête levée (une fois les lunettes connectées) |
 
 Ensuite **fermez l'app Even Realities** (les G1 n'acceptent qu'une connexion à la fois), mettez les lunettes et touchez **Démarrer**.
 
@@ -144,7 +145,7 @@ pour un usage entièrement hors ligne). Voir [`config.example.toml`](config.exam
 | Traduction, réponses | API Claude (Claude Haiku) | Fractions de centime par phrase |
 | Entièrement hors ligne (Mac) | Whisper + [Ollama](https://ollama.com) | Gratuit, qualité moindre |
 
-Seul du texte est envoyé à l'API – aucun audio n'est conservé. La clé API est stockée dans le trousseau iOS.
+Seul du texte est envoyé à l'API – aucun audio n'est conservé. La clé API est stockée dans le trousseau iOS. La reconnaissance en ligne envoie le son à Apple ; elle sert aussi au début d'une conversation et pour « Le dire dans ma langue ». Le journal n'est enregistré dans un fichier que si vous l'activez.
 
 ## Dépannage
 
@@ -154,6 +155,7 @@ Seul du texte est envoyé à l'API – aucun audio n'est conservé. La clé API 
 | Personne difficile à comprendre | Micro → *Automatique (le meilleur)* ou *iPhone / AirPods*, activez *Meilleure reconnaissance (en ligne)* |
 | Suggestions trop tôt / trop tard | Ajustez *Pause avant les réponses* |
 | Retours à la ligne bizarres | Ajustez *Caractères par ligne* |
+| Image trop haute, trop basse ou floue | *Réglages → Lunettes* – hauteur et distance de l'image |
 | L'app ne marche plus après une semaine | Limite de l'identifiant Apple gratuit – appuyez de nouveau sur ▶ Run dans Xcode |
 
 > **État :** version précoce – se compile et tourne sur iPhone ; les tests avec de vraies lunettes au quotidien sont en cours.

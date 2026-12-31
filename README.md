@@ -94,6 +94,7 @@ select your iPhone and press **▶ Run**. On the iPhone, trust the developer cer
 | API key | From the [Anthropic Console](https://console.anthropic.com); the model list loads automatically, Claude Haiku preselected |
 | Microphone | **Automatic** (best of glasses and iPhone), G1 glasses, or iPhone / AirPods |
 | Better recognition (online) | Apple's server recognition – more accurate in noise, needs internet |
+| Glasses | Picture height and distance, brightness, head-up angle (once the glasses are connected) |
 
 Then **close the Even Realities app** (the G1 accepts one connection at a time), put the glasses on and tap **Start**.
 
@@ -144,7 +145,7 @@ for fully offline use). See [`config.example.toml`](config.example.toml).
 | Translation, replies | Claude API (Claude Haiku) | Fractions of a cent per sentence |
 | Fully offline (Mac) | Whisper + [Ollama](https://ollama.com) | Free, lower quality |
 
-Only text is sent to the API – no audio is stored. The API key is kept in the iOS Keychain.
+Only text is sent to the API – no audio is stored. The API key is kept in the iOS Keychain. Online recognition sends the sound to Apple; it is also used at the start of a conversation and for “Say it in my language”. The conversation log is saved to a file only if you turn that on.
 
 ## Troubleshooting
 
@@ -154,6 +155,7 @@ Only text is sent to the API – no audio is stored. The API key is kept in the 
 | Speaker hard to understand | Microphone → *Automatic* or *iPhone*, turn on *Better recognition (online)* |
 | Suggestions too early / late | Adjust *Pause before replies* |
 | Lines wrap oddly | Adjust *Characters per line* |
+| Picture too high, low or blurry | *Settings → Glasses* – picture height and distance |
 | App stopped working after a week | Free Apple ID limit – press ▶ Run in Xcode again |
 
 > **Status:** early release – builds and runs on iPhone; testing with real glasses in everyday use is ongoing.

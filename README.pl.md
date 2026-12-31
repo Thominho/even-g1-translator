@@ -92,6 +92,7 @@ wybierz iPhone'a i naciśnij **▶ Run**. Na iPhonie zaufaj certyfikatowi dewelo
 | Klucz API | Z [Anthropic Console](https://console.anthropic.com); lista modeli ładuje się sama, domyślnie Claude Haiku |
 | Mikrofon | **Automatycznie (lepszy)** (lepszy z okularów i iPhone'a), Okulary G1 lub iPhone / AirPods |
 | Lepsze rozpoznawanie (online) | Rozpoznawanie na serwerach Apple – dokładniejsze w hałasie, wymaga internetu |
+| Okulary | Wysokość i odległość obrazu, jasność, kąt podniesienia głowy (po połączeniu okularów) |
 
 Następnie **zamknij aplikację Even Realities** (G1 przyjmują jedno połączenie naraz), załóż okulary i dotknij **Start**.
 
@@ -142,7 +143,7 @@ do pracy w pełni offline). Zobacz [`config.example.toml`](config.example.toml).
 | Tłumaczenie, odpowiedzi | Claude API (Claude Haiku) | Ułamki centa za zdanie |
 | W pełni offline (Mac) | Whisper + [Ollama](https://ollama.com) | Za darmo, niższa jakość |
 
-Do API wysyłany jest tylko tekst – dźwięk nie jest zapisywany. Klucz API jest przechowywany w pęku kluczy iOS.
+Do API wysyłany jest tylko tekst – dźwięk nie jest zapisywany. Klucz API jest przechowywany w pęku kluczy iOS. Rozpoznawanie online wysyła dźwięk do Apple; działa też na początku rozmowy i przy „Powiedz w moim języku”. Dziennik rozmowy jest zapisywany do pliku tylko wtedy, gdy to włączysz.
 
 ## Rozwiązywanie problemów
 
@@ -152,6 +153,7 @@ Do API wysyłany jest tylko tekst – dźwięk nie jest zapisywany. Klucz API je
 | Rozmówcę słabo słychać | Mikrofon → *Automatycznie (lepszy)* lub *iPhone / AirPods*, włącz *Lepsze rozpoznawanie (online)* |
 | Propozycje za wcześnie / za późno | Zmień *Pauza przed odpowiedziami* |
 | Dziwne łamanie wierszy | Zmień *Znaków w wierszu* |
+| Obraz za wysoko, za nisko lub nieostry | *Ustawienia → Okulary* – wysokość i odległość obrazu |
 | Aplikacja przestała działać po tygodniu | Limit darmowego Apple ID – ponownie naciśnij ▶ Run w Xcode |
 
 > **Status:** wczesna wersja – kompiluje się i działa na iPhonie; testy z prawdziwymi okularami w codziennym użyciu trwają.

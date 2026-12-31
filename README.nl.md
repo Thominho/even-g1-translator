@@ -94,6 +94,7 @@ selecteer je iPhone en druk op **▶ Run**. Vertrouw op de iPhone het ontwikkela
 | API-sleutel | Uit de [Anthropic Console](https://console.anthropic.com); de modellenlijst laadt vanzelf, Claude Haiku voorgeselecteerd |
 | Microfoon | **Automatisch (beste)** (de beste van bril en iPhone), G1-bril of iPhone / AirPods |
 | Betere herkenning (online) | Herkenning op servers van Apple – nauwkeuriger bij lawaai, vereist internet |
+| Bril | Beeldhoogte en -afstand, helderheid, hoek bij hoofd omhoog (zodra de bril verbonden is) |
 
 Sluit dan **de Even Realities-app** (de G1 accepteert één verbinding tegelijk), zet de bril op en tik op **Starten**.
 
@@ -144,7 +145,7 @@ voor volledig offline gebruik). Zie [`config.example.toml`](config.example.toml)
 | Vertaling, antwoorden | Claude API (Claude Haiku) | Fracties van een cent per zin |
 | Volledig offline (Mac) | Whisper + [Ollama](https://ollama.com) | Gratis, lagere kwaliteit |
 
-Alleen tekst gaat naar de API – er wordt geen audio opgeslagen. De API-sleutel staat in de iOS-sleutelhanger.
+Alleen tekst gaat naar de API – er wordt geen audio opgeslagen. De API-sleutel staat in de iOS-sleutelhanger. Online herkenning stuurt het geluid naar Apple; ze wordt ook gebruikt aan het begin van een gesprek en voor ‘In mijn taal zeggen’. Het logboek wordt alleen in een bestand bewaard als je dat aanzet.
 
 ## Problemen oplossen
 
@@ -154,6 +155,7 @@ Alleen tekst gaat naar de API – er wordt geen audio opgeslagen. De API-sleutel
 | Spreker slecht te verstaan | Microfoon → *Automatisch (beste)* of *iPhone / AirPods*, zet *Betere herkenning (online)* aan |
 | Suggesties te vroeg / te laat | Pas *Pauze voor antwoorden* aan |
 | Regels breken vreemd af | Pas *Tekens per regel* aan |
+| Beeld te hoog, te laag of wazig | *Instellingen → Bril* – beeldhoogte en beeldafstand |
 | App werkt na een week niet meer | Limiet van gratis Apple ID – druk in Xcode opnieuw op ▶ Run |
 
 > **Status:** vroege versie – bouwt en draait op iPhone; testen met een echte bril in dagelijks gebruik loopt.

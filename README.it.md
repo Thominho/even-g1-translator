@@ -94,6 +94,7 @@ seleziona il tuo iPhone e premi **▶ Run**. Sull'iPhone, autorizza il certifica
 | Chiave API | Dalla [Anthropic Console](https://console.anthropic.com); l'elenco dei modelli si carica da solo, Claude Haiku preselezionato |
 | Microfono | **Automatico (il migliore)** (il migliore tra occhiali e iPhone), Occhiali G1 o iPhone / AirPods |
 | Riconoscimento migliore (online) | Riconoscimento sui server Apple – più preciso nel rumore, richiede internet |
+| Occhiali | Altezza e distanza dell'immagine, luminosità, angolo di testa alzata (con gli occhiali collegati) |
 
 Poi **chiudi l'app Even Realities** (i G1 accettano una sola connessione alla volta), indossa gli occhiali e tocca **Avvia**.
 
@@ -144,7 +145,7 @@ per l'uso completamente offline). Vedi [`config.example.toml`](config.example.to
 | Traduzione, risposte | API di Claude (Claude Haiku) | Frazioni di centesimo per frase |
 | Completamente offline (Mac) | Whisper + [Ollama](https://ollama.com) | Gratis, qualità inferiore |
 
-All'API viene inviato solo testo – nessun audio viene salvato. La chiave API è conservata nel Portachiavi di iOS.
+All'API viene inviato solo testo – nessun audio viene salvato. La chiave API è conservata nel Portachiavi di iOS. Il riconoscimento online invia l'audio ad Apple; si usa anche all'inizio di una conversazione e per “Dirlo nella mia lingua”. Il registro viene salvato in un file solo se lo attivi.
 
 ## Risoluzione dei problemi
 
@@ -154,6 +155,7 @@ All'API viene inviato solo testo – nessun audio viene salvato. La chiave API �
 | L'interlocutore si capisce male | Microfono → *Automatico (il migliore)* o *iPhone / AirPods*, attiva *Riconoscimento migliore (online)* |
 | Suggerimenti troppo presto / tardi | Regola *Pausa prima delle risposte* |
 | Le righe vanno a capo in modo strano | Regola *Caratteri per riga* |
+| Immagine troppo alta, bassa o sfocata | *Impostazioni → Occhiali* – altezza e distanza dell'immagine |
 | L'app ha smesso di funzionare dopo una settimana | Limite dell'ID Apple gratuito – premi di nuovo ▶ Run in Xcode |
 
 > **Stato:** versione iniziale – si compila e funziona su iPhone; i test con occhiali veri nell'uso quotidiano sono in corso.
